@@ -22,7 +22,7 @@ export interface ReconciliationColumns {
 }
 
 const FILE_TIMEZONE = 'Asia/Ho_Chi_Minh';
-const CALENDAR_DATE_FORMAT = 'YYYY-MM-DD';
+const CALENDAR_DATE_FORMAT = 'YYYY-MM-DD HH:mm:ss';
 
 const ENGLISH_MONTH_NUMBERS: Record<string, string> = {
   jan: '01',
