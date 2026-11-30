@@ -10,7 +10,7 @@ import { MongoLogService } from '../db/mongo-log.service';
 import { ReconciliationService } from './reconciliation.service';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_FILE_SIZE = 60 * 1024 * 1024;
 const JOB_INTERVAL = 10 * 60 * 1000;
 
 interface SourceFilesResponse {
@@ -171,7 +171,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
 
     const contentLength = Number(response.headers.get('content-length'));
     if (contentLength > MAX_FILE_SIZE) {
-      throw new Error('File Excel tải về vượt quá giới hạn 20 MB.');
+      throw new Error(`File Excel tải về vượt quá giới hạn ${MAX_FILE_SIZE / (1024 * 1024)} MB.`);
     }
     if (!response.body) {
       throw new Error('Response tải file Excel không có dữ liệu.');
@@ -188,7 +188,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
       totalSize += value.byteLength;
       if (totalSize > MAX_FILE_SIZE) {
         await reader.cancel();
-        throw new Error('File Excel tải về vượt quá giới hạn 20 MB.');
+        throw new Error(`File Excel tải về vượt quá giới hạn ${MAX_FILE_SIZE / (1024 * 1024)} MB.`);
       }
       chunks.push(value);
     }

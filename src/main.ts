@@ -17,7 +17,7 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(app.get(MongoHttpExceptionFilter));
   app.enableShutdownHooks();
   app.useStaticAssets(join(__dirname, '..', 'public'));
-  await app.listen(process.env.PORT ?? 3000);
+  await app.listen(process.env.PORT ?? 3000,'0.0.0.0');
 }
 
 void bootstrap();

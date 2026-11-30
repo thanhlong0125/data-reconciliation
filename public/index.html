@@ -607,7 +607,7 @@
         <div class="actions">
           <div class="constraints">
             Chỉ nhận file <strong>.xlsx</strong><br>
-            Mỗi file tối đa <strong>20 MB</strong>
+            Mỗi file tối đa <strong>60 MB</strong>
           </div>
           <button id="submitButton" class="submit-button" type="submit">Tạo file đối soát</button>
         </div>
@@ -636,7 +636,7 @@
         afcTime: document.getElementById('afcTime'),
       };
       let selectedConfigLoaded = false;
-      const MAX_SIZE = 20 * 1024 * 1024;
+      const MAX_SIZE = 60 * 1024 * 1024;
 
       function showError(message) {
         errorBox.textContent = message;
@@ -761,7 +761,7 @@
         }
 
         if (file.size > MAX_SIZE) {
-          return `${label} vượt quá giới hạn 20 MB.`;
+          return `${label} vượt quá giới hạn ${MAX_SIZE / (1024 * 1024)} MB.`;
         }
 
         return '';
