@@ -66,6 +66,24 @@ interface DataSet {
   dateColumn: string;
 }
 
+interface PriceDifferenceRow {
+  key: string;
+  partnerRow: DataRow;
+  afcRow: DataRow;
+}
+
+interface ReconciliationMatchResult {
+  partnerUnmatchedRows: DataRow[];
+  partnerExtraRows: DataRow[];
+  afcUnmatchedRows: DataRow[];
+  afcExtraRows: DataRow[];
+  priceDifferenceRows: PriceDifferenceRow[];
+  partnerUnmatchedAmount: number;
+  partnerExtraAmount: number;
+  afcUnmatchedAmount: number;
+  afcExtraAmount: number;
+}
+
 export interface DateRange {
   fromDate: string;
   toDate: string;
@@ -222,9 +240,20 @@ export class ReconciliationService {
     dateColumn: string,
     dateRange: DateRange,
     fileLabel: string,
+    ignoreFailedTransactions = false,
   ): DataSet {
     const resolvedDateColumn = data.dateColumn ?? dateColumn;
     const rows = data.rows.filter((row) => {
+      if (ignoreFailedTransactions) {
+        const status = row.values[3];
+        if (
+          typeof status === 'string' &&
+          status.trim().toLocaleLowerCase('vi-VN').includes('thất bại')
+        ) {
+          return false;
+        }
+      }
+
       const value = row.values[dateColumnIndex];
       if (value === null || value === undefined || value === '') {
         throw new BadRequestException(
@@ -458,37 +487,24 @@ export class ReconciliationService {
     keyRefund: string | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
   ): Promise<Buffer> {
-    const partner = await this.readReconciliationRows(
-      partnerFile,
-      'partnerFile',
-      partnerColumns,
-      keyRefund,
-    );
-    const afc = await this.readReconciliationRows(
-      afcFile,
-      'afcFile',
-      afcColumns,
-    );
-    const partnerRows = ignoreFailedPartnerTransactions
-      ? {
-          ...partner,
-          rows: partner.rows.filter((row) => {
-            const status = row.values[3];
-            return !(
-              typeof status === 'string' &&
-              status.trim().toLocaleLowerCase('vi-VN').includes('thất bại')
-            );
-          }),
-        }
-      : partner;
+    const [partner, afc] = await Promise.all([
+      this.readReconciliationRows(
+        partnerFile,
+        'partnerFile',
+        partnerColumns,
+        keyRefund,
+      ),
+      this.readReconciliationRows(afcFile, 'afcFile', afcColumns),
+    ]);
 
     return this.recociliation(
       this.filterByDateRange(
-        partnerRows,
+        partner,
         2,
         partnerColumns.time,
         dateRange,
         'partnerFile',
+        ignoreFailedPartnerTransactions,
       ),
       this.filterByDateRange(
         afc,
@@ -509,29 +525,66 @@ export class ReconciliationService {
     cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
   ): Promise<Buffer> {
-
-    const partnerRowsByMatch = this.findUnmatchedRows(
-      partnerData.rows,
-      afcData.rows,
-      undefined,
-      addKeyAFC,
-      cutKeyPartner,
-      cutKeyAFC,
-    );
-    const afcRowsByMatch = this.findUnmatchedRows(
-      afcData.rows,
-      partnerData.rows,
-      addKeyAFC,
-      undefined,
-      cutKeyAFC,
-      cutKeyPartner,
-    );
-    const partnerThuDuRows = partnerRowsByMatch.unmatchedRows;
-    const partnerNhieuHonAfcRows = partnerRowsByMatch.extraRows;
-    const afcThuDuRows = afcRowsByMatch.unmatchedRows;
-    const afcNhieuHonDoiTacRows = afcRowsByMatch.extraRows;
-
     const result = new ExcelJS.Workbook();
+    if (partnerData.refundRows.length || afcData.refundRows.length) {
+      const refundHeaders = Array.from(
+        new Set([...partnerData.fullHeaders, ...afcData.fullHeaders]),
+      );
+      const partnerHeaderIndexes = new Map(
+        partnerData.fullHeaders.map((header, index) => [header, index]),
+      );
+      const afcHeaderIndexes = new Map(
+        afcData.fullHeaders.map((header, index) => [header, index]),
+      );
+      const hoanTien = result.addWorksheet('Hoàn tiền');
+      hoanTien.addRow(['Nguồn', ...refundHeaders]);
+
+      const refundRowCount = Math.max(
+        partnerData.refundRows.length,
+        afcData.refundRows.length,
+      );
+      for (let index = 0; index < refundRowCount; index += 1) {
+        const partnerRow = partnerData.refundRows[index];
+        if (partnerRow) {
+          hoanTien.addRow([
+            'partnerFile',
+            ...refundHeaders.map((header) => {
+              const columnIndex = partnerHeaderIndexes.get(header);
+              return columnIndex === undefined
+                ? undefined
+                : partnerRow.fullValues[columnIndex];
+            }),
+          ]);
+        }
+
+        const afcRow = afcData.refundRows[index];
+        if (afcRow) {
+          hoanTien.addRow([
+            'afcFile',
+            ...refundHeaders.map((header) => {
+              const columnIndex = afcHeaderIndexes.get(header);
+              return columnIndex === undefined
+                ? undefined
+                : afcRow.fullValues[columnIndex];
+            }),
+          ]);
+        }
+      }
+    }
+
+    const matches = this.matchRows(
+      partnerData.rows,
+      afcData.rows,
+      addKeyAFC,
+      cutKeyAFC,
+      cutKeyPartner,
+    );
+    const partnerThuDuRows = matches.partnerUnmatchedRows;
+    const partnerNhieuHonAfcRows = matches.partnerExtraRows;
+    const afcThuDuRows = matches.afcUnmatchedRows;
+    const afcNhieuHonDoiTacRows = matches.afcExtraRows;
+    const priceDifferenceRows = matches.priceDifferenceRows;
+
     const tongHopGiaiTrinh = result.addWorksheet('TongHopGiaiTrinh');
     tongHopGiaiTrinh.addRow([
       'STT',
@@ -540,105 +593,114 @@ export class ReconciliationService {
     ]);
     tongHopGiaiTrinh.addRow([
       1,
-      `AFC và Đối tác đều có giao dịch; AFC thu dư ${afcThuDuRows.length} lệnh, tổng tiền ${afcThuDuRows.reduce((total, row) => total + row.price, 0)} VND`,
+      `AFC và Đối tác đều có giao dịch; AFC thu dư ${afcThuDuRows.length} lệnh, tổng tiền ${matches.afcUnmatchedAmount} VND`,
       'AFC thu dư',
     ]);
     tongHopGiaiTrinh.addRow([
       2,
-      `Đối tác và AFC đều có giao dịch; Đối tác thu dư ${partnerThuDuRows.length} lệnh, tổng tiền ${partnerThuDuRows.reduce((total, row) => total + row.price, 0)} VND`,
+      `Đối tác và AFC đều có giao dịch; Đối tác thu dư ${partnerThuDuRows.length} lệnh, tổng tiền ${matches.partnerUnmatchedAmount} VND`,
       'Đối tác thu dư',
     ]);
     tongHopGiaiTrinh.addRow([
       3,
-      `AFC có ${afcNhieuHonDoiTacRows.length} giao dịch trị giá ${afcNhieuHonDoiTacRows.reduce((total, row) => total + row.price, 0)} VND nhưng Đối tác không có giao dịch tương ứng`,
+      `AFC có ${afcNhieuHonDoiTacRows.length} giao dịch trị giá ${matches.afcExtraAmount} VND nhưng Đối tác không có giao dịch tương ứng`,
       'AFC nhiều hơn đối tác',
     ]);
     tongHopGiaiTrinh.addRow([
       4,
-      `Đối tác có ${partnerNhieuHonAfcRows.length} giao dịch trị giá ${partnerNhieuHonAfcRows.reduce((total, row) => total + row.price, 0)} VND nhưng AFC không có giao dịch tương ứng`,
+      `Đối tác có ${partnerNhieuHonAfcRows.length} giao dịch trị giá ${matches.partnerExtraAmount} VND nhưng AFC không có giao dịch tương ứng`,
       'Đối tác nhiều hơn AFC',
     ]);
+    tongHopGiaiTrinh.addRow([
+      5,
+      `Có ${priceDifferenceRows.length} giao dịch khớp mã nhưng lệch giá`,
+      'Giá lệch',
+    ]);
+
+    const giaLech =
+      priceDifferenceRows.length > 0
+        ? result.addWorksheet('Giá lệch')
+        : undefined;
+    if (giaLech) {
+      giaLech.addRow([
+        'Key đối soát',
+        'Giá partner',
+        'Giá AFC',
+        'Chênh lệch (partner - AFC)',
+        ...partnerData.fullHeaders.map((header) => `Partner - ${header}`),
+        ...afcData.fullHeaders.map((header) => `AFC - ${header}`),
+      ]);
+    }
 
     const afcThuDu = result.addWorksheet('AFC thu dư');
     afcThuDu.addRow(afcData.fullHeaders);
-    for (const row of afcThuDuRows) {
-      afcThuDu.addRow(row.fullValues);
-    }
-
     const doiTacThuDu = result.addWorksheet('Đối tác thu dư');
     doiTacThuDu.addRow(partnerData.fullHeaders);
-    for (const row of partnerThuDuRows) {
-      doiTacThuDu.addRow(row.fullValues);
-    }
-
     const afcNhieuHonDoiTac = result.addWorksheet('AFC nhiều hơn đối tác');
     afcNhieuHonDoiTac.addRow(afcData.fullHeaders);
-    for (const row of afcNhieuHonDoiTacRows) {
-      afcNhieuHonDoiTac.addRow(row.fullValues);
-    }
-
     const doiTacNhieuHonAfc = result.addWorksheet('Đối tác nhiều hơn AFC');
     doiTacNhieuHonAfc.addRow(partnerData.fullHeaders);
-    for (const row of partnerNhieuHonAfcRows) {
-      doiTacNhieuHonAfc.addRow(row.fullValues);
-    }
 
-    const refundEntries = [
-      ...partnerData.refundRows.map((row) => ({
-        source: 'partnerFile',
-        headers: partnerData.fullHeaders,
-        row,
-      })),
-      ...afcData.refundRows.map((row) => ({
-        source: 'afcFile',
-        headers: afcData.fullHeaders,
-        row,
-      })),
-    ];
-    if (refundEntries.length > 0) {
-      const refundHeaders = Array.from(
-        new Set(refundEntries.flatMap((entry) => entry.headers)),
-      );
-      const hoanTien = result.addWorksheet('Hoàn tiền');
-      hoanTien.addRow(['Nguồn', ...refundHeaders]);
-
-      for (const entry of refundEntries) {
-        const valuesByHeader = new Map(
-          entry.headers.map((header, index) => [
-            header,
-            entry.row.fullValues[index],
-          ]),
-        );
-        hoanTien.addRow([
-          entry.source,
-          ...refundHeaders.map((header) => valuesByHeader.get(header)),
+    const outputRowCount = Math.max(
+      priceDifferenceRows.length,
+      afcThuDuRows.length,
+      partnerThuDuRows.length,
+      afcNhieuHonDoiTacRows.length,
+      partnerNhieuHonAfcRows.length,
+    );
+    for (let index = 0; index < outputRowCount; index += 1) {
+      const mismatch = priceDifferenceRows[index];
+      if (mismatch && giaLech) {
+        giaLech.addRow([
+          mismatch.key,
+          mismatch.partnerRow.price,
+          mismatch.afcRow.price,
+          mismatch.partnerRow.price - mismatch.afcRow.price,
+          ...mismatch.partnerRow.fullValues,
+          ...mismatch.afcRow.fullValues,
         ]);
+      }
+
+      const afcUnmatchedRow = afcThuDuRows[index];
+      if (afcUnmatchedRow) afcThuDu.addRow(afcUnmatchedRow.fullValues);
+
+      const partnerUnmatchedRow = partnerThuDuRows[index];
+      if (partnerUnmatchedRow) {
+        doiTacThuDu.addRow(partnerUnmatchedRow.fullValues);
+      }
+
+      const afcExtraRow = afcNhieuHonDoiTacRows[index];
+      if (afcExtraRow) {
+        afcNhieuHonDoiTac.addRow(afcExtraRow.fullValues);
+      }
+
+      const partnerExtraRow = partnerNhieuHonAfcRows[index];
+      if (partnerExtraRow) {
+        doiTacNhieuHonAfc.addRow(partnerExtraRow.fullValues);
       }
     }
 
     return Buffer.from(await result.xlsx.writeBuffer());
   }
 
-  private findUnmatchedRows(
-    sourceRows: DataRow[],
-    counterpartRows: DataRow[],
-    sourceAddKey?: string,
-    counterpartAddKey?: string,
-    sourceCutKeyAtSpace?: CutKeyConfig,
-    counterpartCutKeyAtSpace?: CutKeyConfig,
-  ): {
-    unmatchedRows: DataRow[];
-    extraRows: DataRow[];
-  } {
+  private matchRows(
+    partnerRows: DataRow[],
+    afcRows: DataRow[],
+    addKeyAFC?: string,
+    cutKeyAFC?: CutKeyConfig,
+    cutKeyPartner?: CutKeyConfig,
+  ): ReconciliationMatchResult {
+    type KeyBucket = { rows: DataRow[]; processedCount: number };
+
     const addPrefix = (key: string, prefix?: string): string => {
-  const normalizedPrefix = prefix?.toLocaleLowerCase('vi-VN')
+      const normalizedPrefix = prefix?.toLocaleLowerCase('vi-VN');
       if (!normalizedPrefix || key.startsWith(normalizedPrefix)) {
         return key;
       }
       return `${normalizedPrefix}${key}`;
     };
 
-    const normalizeKey = (key: string, config?: CutKeyConfig): string => {
+    const cutKey = (key: string, config?: CutKeyConfig): string => {
       if (!config) {
         return key.trim();
       }
@@ -649,50 +711,124 @@ export class ReconciliationService {
       }
 
       const parts = trimmedKey.split(delimiter);
-      const cutKey = parts[config.index]?.trim() ?? trimmedKey;
-      return cutKey;
+      return parts[config.index]?.trim() ?? trimmedKey;
     };
 
-    const counterpartCountsByKey = new Map<string, number>();
-    for (const row of counterpartRows) {
-      if (!row.key) {
-        continue;
+    const normalizePartnerKey = (row: DataRow): string =>
+      cutKey(row.key, cutKeyPartner);
+    const normalizeAfcKey = (row: DataRow): string =>
+      addPrefix(cutKey(row.key, cutKeyAFC), addKeyAFC);
+    const partnerRowsByKey = new Map<string, KeyBucket>();
+    const afcRowsByKey = new Map<string, KeyBucket>();
+    const addToBucket = (
+      buckets: Map<string, KeyBucket>,
+      key: string,
+      row: DataRow,
+    ): void => {
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { rows: [], processedCount: 0 };
+        buckets.set(key, bucket);
       }
-      const key = addPrefix(
-        normalizeKey(row.key, counterpartCutKeyAtSpace),
-        counterpartAddKey,
-      );
-      counterpartCountsByKey.set(
-        key,
-        (counterpartCountsByKey.get(key) ?? 0) + 1,
-      );
-    }
+      bucket.rows.push(row);
+    };
 
-    const sourceOccurrencesByKey = new Map<string, number>();
-    const unmatchedRows: DataRow[] = [];
-    const extraRows: DataRow[] = [];
-    for (const row of sourceRows) {
-      if (!row.key) {
-        extraRows.push(row);
-        continue;
+    const rowCount = Math.max(partnerRows.length, afcRows.length);
+    for (let index = 0; index < rowCount; index += 1) {
+      const partnerRow = partnerRows[index];
+      if (partnerRow?.key) {
+        addToBucket(
+          partnerRowsByKey,
+          normalizePartnerKey(partnerRow),
+          partnerRow,
+        );
       }
 
-      const keyAfterCut = normalizeKey(row.key, sourceCutKeyAtSpace);
-      const key = addPrefix(keyAfterCut, sourceAddKey);
-      const sourceOccurrence =
-        (sourceOccurrencesByKey.get(key) ?? 0) + 1;
-      sourceOccurrencesByKey.set(key, sourceOccurrence);
-
-      const counterpartCount = counterpartCountsByKey.get(key) ?? 0;
-
-      if (counterpartCount === 0) {
-        extraRows.push(row);
-      } else if (sourceOccurrence > counterpartCount) {
-        unmatchedRows.push(row);
+      const afcRow = afcRows[index];
+      if (afcRow?.key) {
+        addToBucket(afcRowsByKey, normalizeAfcKey(afcRow), afcRow);
       }
     }
 
-    return { unmatchedRows, extraRows };
+    const matches: ReconciliationMatchResult = {
+      partnerUnmatchedRows: [],
+      partnerExtraRows: [],
+      afcUnmatchedRows: [],
+      afcExtraRows: [],
+      priceDifferenceRows: [],
+      partnerUnmatchedAmount: 0,
+      partnerExtraAmount: 0,
+      afcUnmatchedAmount: 0,
+      afcExtraAmount: 0,
+    };
+
+    for (let index = 0; index < rowCount; index += 1) {
+      const partnerRow = partnerRows[index];
+      if (partnerRow) {
+        if (!partnerRow.key) {
+          matches.partnerExtraRows.push(partnerRow);
+          matches.partnerExtraAmount += partnerRow.price;
+        } else {
+          const key = normalizePartnerKey(partnerRow);
+          const sourceBucket = partnerRowsByKey.get(key);
+          if (sourceBucket) {
+            const occurrence = sourceBucket.processedCount;
+            sourceBucket.processedCount += 1;
+            const counterpartBucket = afcRowsByKey.get(key);
+            const counterpartRow = counterpartBucket?.rows[occurrence];
+            if (counterpartRow) {
+              if (partnerRow.price !== counterpartRow.price) {
+                matches.priceDifferenceRows.push({
+                  key,
+                  partnerRow,
+                  afcRow: counterpartRow,
+                });
+              }
+            } else if (counterpartBucket) {
+              matches.partnerUnmatchedRows.push(partnerRow);
+              matches.partnerUnmatchedAmount += partnerRow.price;
+            } else {
+              matches.partnerExtraRows.push(partnerRow);
+              matches.partnerExtraAmount += partnerRow.price;
+            }
+          } else {
+            matches.partnerExtraRows.push(partnerRow);
+            matches.partnerExtraAmount += partnerRow.price;
+          }
+        }
+      }
+
+      const afcRow = afcRows[index];
+      if (afcRow) {
+        if (!afcRow.key) {
+          matches.afcExtraRows.push(afcRow);
+          matches.afcExtraAmount += afcRow.price;
+        } else {
+          const key = normalizeAfcKey(afcRow);
+          const sourceBucket = afcRowsByKey.get(key);
+          if (sourceBucket) {
+            const occurrence = sourceBucket.processedCount;
+            sourceBucket.processedCount += 1;
+            const counterpartBucket = partnerRowsByKey.get(key);
+            const counterpartRow = counterpartBucket?.rows[occurrence];
+            if (!counterpartRow) {
+              if (counterpartBucket) {
+                matches.afcUnmatchedRows.push(afcRow);
+                matches.afcUnmatchedAmount += afcRow.price;
+              } else {
+                matches.afcExtraRows.push(afcRow);
+                matches.afcExtraAmount += afcRow.price;
+              }
+            }
+          } else {
+            matches.afcExtraRows.push(afcRow);
+            matches.afcExtraAmount += afcRow.price;
+          }
+        }
+      }
+    }
+
+    return matches;
   }
 
   private async readRows(
