@@ -14,7 +14,6 @@ export interface ReconciliationConfigDocument extends Document {
     price: string;
     time: string;
     refund?: string;
-    addKey?: string;
     cutKeyPartner?: CutKeyConfig;
   };
   afc: {

@@ -498,7 +498,6 @@ export class ReconciliationService {
         'afcFile',
       ),
       afcColumns.addKey,
-      partnerColumns.addKey,
       afcColumns.cutKeyPartner,
       partnerColumns.cutKeyPartner,
     );
@@ -507,15 +506,14 @@ export class ReconciliationService {
     partnerData: DataSet,
     afcData: DataSet,
     addKeyAFC?: string,
-    addKeyPartner?: string,
-    cutKeyAFC ?: CutKeyConfig,
+    cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
   ): Promise<Buffer> {
 
     const partnerRowsByMatch = this.findUnmatchedRows(
       partnerData.rows,
       afcData.rows,
-      addKeyPartner,
+      undefined,
       addKeyAFC,
       cutKeyPartner,
       cutKeyAFC,
@@ -524,7 +522,7 @@ export class ReconciliationService {
       afcData.rows,
       partnerData.rows,
       addKeyAFC,
-      addKeyPartner,
+      undefined,
       cutKeyAFC,
       cutKeyPartner,
     );
@@ -633,17 +631,26 @@ export class ReconciliationService {
     extraRows: DataRow[];
   } {
     const addPrefix = (key: string, prefix?: string): string => {
-      const normalizedPrefix = prefix?.toLocaleLowerCase('vi-VN')
+  const normalizedPrefix = prefix?.toLocaleLowerCase('vi-VN')
       if (!normalizedPrefix || key.startsWith(normalizedPrefix)) {
         return key;
       }
       return `${normalizedPrefix}${key}`;
     };
+
     const normalizeKey = (key: string, config?: CutKeyConfig): string => {
       if (!config) {
         return key.trim();
       }
-      return key.split(config.key)[config.index]?.trim() ?? '';
+      const trimmedKey = key.trim();
+      const delimiter = config.key.toLocaleLowerCase('vi-VN');
+      if (!delimiter) {
+        return trimmedKey;
+      }
+
+      const parts = trimmedKey.split(delimiter);
+      const cutKey = parts[config.index]?.trim() ?? trimmedKey;
+      return cutKey;
     };
 
     const counterpartCountsByKey = new Map<string, number>();
@@ -659,7 +666,6 @@ export class ReconciliationService {
         key,
         (counterpartCountsByKey.get(key) ?? 0) + 1,
       );
-
     }
 
     const sourceOccurrencesByKey = new Map<string, number>();
@@ -671,15 +677,14 @@ export class ReconciliationService {
         continue;
       }
 
-      const key = addPrefix(
-        normalizeKey(row.key, sourceCutKeyAtSpace),
-        sourceAddKey,
-      );
+      const keyAfterCut = normalizeKey(row.key, sourceCutKeyAtSpace);
+      const key = addPrefix(keyAfterCut, sourceAddKey);
       const sourceOccurrence =
         (sourceOccurrencesByKey.get(key) ?? 0) + 1;
       sourceOccurrencesByKey.set(key, sourceOccurrence);
 
       const counterpartCount = counterpartCountsByKey.get(key) ?? 0;
+
       if (counterpartCount === 0) {
         extraRows.push(row);
       } else if (sourceOccurrence > counterpartCount) {
