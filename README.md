@@ -63,7 +63,7 @@ During reconciliation, Excel date/time values are normalized to
 - `partnerFile`: the partner `.xlsx` workbook.
 - `afcFile`: the AFC `.xlsx` workbook.
 - `code`: a configured reconciliation code.
-- `fromDate` and `toDate`: the inclusive date range in `YYYY-MM-DD` format.
+- `fromDate` and `toDate`: the inclusive date range in `YYYY-MM-DD HH:MM:SS` format.
 
 Each workbook must contain exactly one worksheet named `data` or `sheet1`
 (case-insensitive). The API validates the worksheet and reads its rows in the

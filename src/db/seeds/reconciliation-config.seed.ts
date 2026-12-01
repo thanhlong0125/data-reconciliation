@@ -9,7 +9,7 @@ export const RECONCILIATION_CONFIG_SEED: ReconciliationConfigDocument[] = [
       price: '',
       time: '',
       refund: '',
-      cutKeyPartner: {
+      cutKey: {
         key: 'abc',
         index: 1,
       },
