@@ -14,14 +14,14 @@ export interface ReconciliationConfigDocument extends Document {
     price: string;
     time: string;
     refund?: string;
-    cutKeyPartner?: CutKeyConfig;
+    cutKey?: CutKeyConfig;
   };
   afc: {
     key: string;
     price: string;
     time: string;
     addKey?: string;
-    cutKeyPartner?: CutKeyConfig;
+    cutKey?: CutKeyConfig;
   };
   ignoreFailedPartnerTransactions?: boolean;
   active: boolean;

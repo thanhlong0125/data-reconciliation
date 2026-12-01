@@ -10,7 +10,7 @@ import { MongoLogService } from '../db/mongo-log.service';
 import { ReconciliationService } from './reconciliation.service';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 
-const MAX_FILE_SIZE = 60 * 1024 * 1024;
+const MAX_FILE_SIZE = 70 * 1024 * 1024;
 const JOB_INTERVAL = 10 * 60 * 1000;
 
 interface SourceFilesResponse {

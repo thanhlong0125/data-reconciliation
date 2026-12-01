@@ -145,7 +145,7 @@ export class ReconciliationController {
         { name: 'partnerFile', maxCount: 1 },
         { name: 'afcFile', maxCount: 1 },
       ],
-      { limits: { fileSize: 20 * 1024 * 1024, files: 2 } },
+      { limits: { fileSize: 70 * 1024 * 1024, files: 2 } },
     ),
   )
 

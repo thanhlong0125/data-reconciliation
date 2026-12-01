@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
 } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import moment from 'moment-timezone';
@@ -91,6 +92,8 @@ export interface DateRange {
 
 @Injectable()
 export class ReconciliationService {
+  private readonly logger = new Logger(ReconciliationService.name);
+
   constructor(
     private readonly b2StorageService: B2StorageService,
     private readonly mongoLogService: MongoLogService,
@@ -129,6 +132,11 @@ export class ReconciliationService {
     if (workbook.worksheets.length !== 1) {
       throw new BadRequestException(
         'File Excel phải có đúng một sheet dữ liệu.',
+      );
+    }
+    if (workbook.worksheets[0].name !== 'data') {
+      throw new BadRequestException(
+        'Tên sheet của file Excel phải là "data".',
       );
     }
 
@@ -514,8 +522,8 @@ export class ReconciliationService {
         'afcFile',
       ),
       afcColumns.addKey,
-      afcColumns.cutKeyPartner,
-      partnerColumns.cutKeyPartner,
+      afcColumns.cutKey,
+      partnerColumns.cutKey,
     );
   }
   private async recociliation(
@@ -700,7 +708,7 @@ export class ReconciliationService {
       return `${normalizedPrefix}${key}`;
     };
 
-    const cutKey = (key: string, config?: CutKeyConfig): string => {
+    const cutKey = (key: string, config?: CutKeyConfig, name?: string): string => {
       if (!config) {
         return key.trim();
       }
@@ -709,15 +717,15 @@ export class ReconciliationService {
       if (!delimiter) {
         return trimmedKey;
       }
-
       const parts = trimmedKey.split(delimiter);
       return parts[config.index]?.trim() ?? trimmedKey;
     };
 
-    const normalizePartnerKey = (row: DataRow): string =>
-      cutKey(row.key, cutKeyPartner);
-    const normalizeAfcKey = (row: DataRow): string =>
-      addPrefix(cutKey(row.key, cutKeyAFC), addKeyAFC);
+    const normalizePartnerKey = (row: DataRow): string =>cutKey(row.key, cutKeyPartner);
+    const normalizeAfcKey = (row: DataRow): string => {
+      const keyAfterCut = cutKey(row.key, cutKeyAFC);
+      return addPrefix(keyAfterCut, addKeyAFC);
+    };
     const partnerRowsByKey = new Map<string, KeyBucket>();
     const afcRowsByKey = new Map<string, KeyBucket>();
     const addToBucket = (
@@ -851,6 +859,22 @@ export class ReconciliationService {
     let fullHeaders: string[] = [];
 
     try {
+      const workbook = new ExcelJS.Workbook();
+      const xlsxBuffer = new ArrayBuffer(file.buffer.byteLength);
+      new Uint8Array(xlsxBuffer).set(file.buffer);
+      await workbook.xlsx.load(xlsxBuffer);
+      if (workbook.worksheets.length !== 1) {
+        throw new BadRequestException(
+          `File ${fileLabel} phải có đúng một sheet tên "data".`,
+        );
+      }
+      const lowerSheetName = workbook.worksheets[0].name.toLocaleLowerCase();
+      if (lowerSheetName !== 'data' && lowerSheetName !== 'sheet1') {
+        throw new BadRequestException(
+          `Tên sheet của file ${fileLabel} phải là "data" hoặc "sheet1".`,
+        );
+      }
+
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
         Readable.from([file.buffer]),
         {
@@ -934,16 +958,9 @@ export class ReconciliationService {
 
           (isRefund ? refundRows : rows).push(dataRow);
         }
-
-        return {
-          headers: [...selectedColumns],
-          fullHeaders,
-          rows,
-          refundRows,
-          dateColumn,
-        };
       }
     } catch (error) {
+      console.log(error);
       if (error instanceof BadRequestException) {
         throw error;
       }
