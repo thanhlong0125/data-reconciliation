@@ -56,6 +56,19 @@ parameters for pagination. The response includes `data`, `page`, `limit`,
 During reconciliation, Excel date/time values are normalized to
 `Asia/Ho_Chi_Minh` (UTC+7) before the date-range filter is applied.
 
+## Reconcile Excel files
+
+`POST /reconciliation/readfile` accepts multipart form data with:
+
+- `partnerFile`: the partner `.xlsx` workbook.
+- `afcFile`: the AFC `.xlsx` workbook.
+- `code`: a configured reconciliation code.
+- `fromDate` and `toDate`: the inclusive date range in `YYYY-MM-DD` format.
+
+Each workbook must contain exactly one worksheet named `data` or `sheet1`
+(case-insensitive). The API validates the worksheet and reads its rows in the
+same streaming pass, avoiding a separate full-workbook parse.
+
 ## Scheduled reconciliation
 
 The application checks for source files every 10 minutes. The job starts by

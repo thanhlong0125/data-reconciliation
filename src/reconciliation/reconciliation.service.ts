@@ -859,22 +859,7 @@ export class ReconciliationService {
     let fullHeaders: string[] = [];
 
     try {
-      const workbook = new ExcelJS.Workbook();
-      const xlsxBuffer = new ArrayBuffer(file.buffer.byteLength);
-      new Uint8Array(xlsxBuffer).set(file.buffer);
-      await workbook.xlsx.load(xlsxBuffer);
-      if (workbook.worksheets.length !== 1) {
-        throw new BadRequestException(
-          `File ${fileLabel} phải có đúng một sheet tên "data".`,
-        );
-      }
-      const lowerSheetName = workbook.worksheets[0].name.toLocaleLowerCase();
-      if (lowerSheetName !== 'data' && lowerSheetName !== 'sheet1') {
-        throw new BadRequestException(
-          `Tên sheet của file ${fileLabel} phải là "data" hoặc "sheet1".`,
-        );
-      }
-
+      let worksheetCount = 0;
       const reader = new ExcelJS.stream.xlsx.WorkbookReader(
         Readable.from([file.buffer]),
         {
@@ -888,6 +873,24 @@ export class ReconciliationService {
 
       for await (const worksheet of reader) {
         firstSheetFound = true;
+        worksheetCount++;
+        if (worksheetCount > 1) {
+          throw new BadRequestException(
+            `File ${fileLabel} phải có đúng một sheet dữ liệu.`,
+          );
+        }
+        if (!('name' in worksheet) || typeof worksheet.name !== 'string') {
+          throw new BadRequestException(
+            `Không thể xác định tên sheet của file ${fileLabel}.`,
+          );
+        }
+        const lowerSheetName = worksheet.name.toLocaleLowerCase();
+        if (lowerSheetName !== 'data' && lowerSheetName !== 'sheet1') {
+          throw new BadRequestException(
+            `Tên sheet của file ${fileLabel} phải là "data" hoặc "sheet1".`,
+          );
+        }
+
         let selectedColumnIndexes: number[] = [];
         let keyColumnIndex = 0;
         let priceColumnIndex = 0;
