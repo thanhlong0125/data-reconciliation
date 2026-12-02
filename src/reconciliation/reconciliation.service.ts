@@ -24,6 +24,7 @@ export interface ReconciliationColumns {
 
 const FILE_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const CALENDAR_DATE_FORMAT = 'YYYY-MM-DD HH:mm:ss';
+const REFUND_STATUSES = new Set(['hoàn tiền', 'hoàn trả', '0']);
 
 const ENGLISH_MONTH_NUMBERS: Record<string, string> = {
   jan: '01',
@@ -59,11 +60,15 @@ interface DataRow {
   fullValues: ExcelJS.CellValue[];
 }
 
+interface RefundRow {
+  fullValues: ExcelJS.CellValue[];
+}
+
 interface DataSet {
   headers: string[];
   fullHeaders: string[];
   rows: DataRow[];
-  refundRows: DataRow[];
+  refundRows: RefundRow[];
   dateColumn: string;
 }
 
@@ -262,30 +267,46 @@ export class ReconciliationService {
         }
       }
 
-      const value = row.values[dateColumnIndex];
-      if (value === null || value === undefined || value === '') {
-        throw new BadRequestException(
-          `Thiếu ngày ở cột "${resolvedDateColumn}", dòng ${row.rowNumber} của ${fileLabel}.`,
-        );
-      }
-
-      const rowDate = this.toCalendarDate(value);
-      if (!rowDate) {
-        throw new BadRequestException(
-          `Ngày không hợp lệ ở cột "${resolvedDateColumn}", dòng ${row.rowNumber} của ${fileLabel}.`,
-        );
-      }
-
-      return rowDate >= dateRange.fromDate && rowDate <= dateRange.toDate;
+      return this.isInDateRange(
+        row.values[dateColumnIndex],
+        row.rowNumber,
+        resolvedDateColumn,
+        dateRange,
+        fileLabel,
+      );
     });
 
     return { ...data, rows };
+  }
+
+  private isInDateRange(
+    value: ExcelJS.CellValue,
+    rowNumber: number,
+    dateColumn: string,
+    dateRange: DateRange,
+    fileLabel: string,
+  ): boolean {
+    if (value === null || value === undefined || value === '') {
+      throw new BadRequestException(
+        `Thiếu ngày ở cột "${dateColumn}", dòng ${rowNumber} của ${fileLabel}.`,
+      );
+    }
+
+    const rowDate = this.toCalendarDate(value);
+    if (!rowDate) {
+      throw new BadRequestException(
+        `Ngày không hợp lệ ở cột "${dateColumn}", dòng ${rowNumber} của ${fileLabel}.`,
+      );
+    }
+
+    return rowDate >= dateRange.fromDate && rowDate <= dateRange.toDate;
   }
 
   private readReconciliationRows(
     file: UploadedExcelFile,
     fileLabel: string,
     columns: ReconciliationColumns,
+    dateRange: DateRange,
     keyRefund?: string,
   ): Promise<DataSet> {
     const selectedColumnsForInput = [
@@ -302,6 +323,7 @@ export class ReconciliationService {
       columns.key,
       columns.price,
       columns.time,
+      dateRange,
       keyRefund,
     );
   }
@@ -500,9 +522,10 @@ export class ReconciliationService {
         partnerFile,
         'partnerFile',
         partnerColumns,
+        dateRange,
         keyRefund,
       ),
-      this.readReconciliationRows(afcFile, 'afcFile', afcColumns),
+      this.readReconciliationRows(afcFile, 'afcFile', afcColumns, dateRange),
     ]);
 
     return this.recociliation(
@@ -846,6 +869,7 @@ export class ReconciliationService {
     keyColumn: string,
     priceColumn: string,
     dateColumn: string,
+    dateRange: DateRange,
     refundStatusColumn?: string,
   ): Promise<DataSet> {
     if (!file.originalname.toLowerCase().endsWith('.xlsx')) {
@@ -853,7 +877,7 @@ export class ReconciliationService {
     }
 
     const rows: DataRow[] = [];
-    const refundRows: DataRow[] = [];
+    const refundRows: RefundRow[] = [];
     let firstSheetFound = false;
     let headersFound = false;
     let fullHeaders: string[] = [];
@@ -894,6 +918,7 @@ export class ReconciliationService {
         let selectedColumnIndexes: number[] = [];
         let keyColumnIndex = 0;
         let priceColumnIndex = 0;
+        let dateColumnIndex = 0;
         let refundStatusColumnIndex: number | undefined;
         let fullHeaderCount = 0;
 
@@ -930,6 +955,7 @@ export class ReconciliationService {
             selectedColumnIndexes = selectedColumns.map(findColumn);
             keyColumnIndex = findColumn(keyColumn);
             priceColumnIndex = findColumn(priceColumn);
+            dateColumnIndex = findColumn(dateColumn);
             refundStatusColumnIndex = refundStatusColumn
               ? findColumn(refundStatusColumn)
               : undefined;
@@ -943,23 +969,46 @@ export class ReconciliationService {
           if (!row.hasValues) {
             continue;
           }
-          const dataRow = this.toDataRow(
-            row,
-            keyColumnIndex,
-            priceColumnIndex,
-            selectedColumnIndexes,
-            fullHeaderCount,
-          );
           const isRefund =
             refundStatusColumnIndex !== undefined &&
-            ['hoàn tiền', 'hoàn trả', '0'].includes(
+            REFUND_STATUSES.has(
               row
                 .getCell(refundStatusColumnIndex)
                 .text.trim()
                 .toLocaleLowerCase('vi-VN'),
             );
 
-          (isRefund ? refundRows : rows).push(dataRow);
+          if (isRefund) {
+            if (
+              !this.isInDateRange(
+                row.getCell(dateColumnIndex).value,
+                row.number,
+                dateColumn,
+                dateRange,
+                fileLabel,
+              )
+            ) {
+              continue;
+            }
+
+            refundRows.push({
+              fullValues: Array.from(
+                { length: fullHeaderCount },
+                (_, index) => row.getCell(index + 1).value,
+              ),
+            });
+            continue;
+          }
+
+          rows.push(
+            this.toDataRow(
+              row,
+              keyColumnIndex,
+              priceColumnIndex,
+              selectedColumnIndexes,
+              fullHeaderCount,
+            ),
+          );
         }
       }
     } catch (error) {
