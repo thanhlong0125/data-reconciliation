@@ -575,6 +575,16 @@
                 Không bắt buộc. Để trống nếu không cần tách giao dịch hoàn tiền.
               </p>
             </div>
+
+            <div class="field">
+              <label class="field-label" for="partnerIgnore">
+                Cột trạng thái ignore partner
+              </label>
+              <input id="partnerIgnore" name="partnerIgnore" type="text" aria-describedby="partnerIgnoreHint" disabled>
+              <p class="hint" id="partnerIgnoreHint">
+                Không bắt buộc. Dòng có giá trị “ignore” sẽ bị bỏ hoàn toàn.
+              </p>
+            </div>
           </div>
 
           <!-- AFC bên phải -->
@@ -631,6 +641,7 @@
         partnerPrice: document.getElementById('partnerPrice'),
         partnerTime: document.getElementById('partnerTime'),
         partnerRefund: document.getElementById('keyRefund'),
+        partnerIgnore: document.getElementById('partnerIgnore'),
         afcKey: document.getElementById('afcKey'),
         afcPrice: document.getElementById('afcPrice'),
         afcTime: document.getElementById('afcTime'),
@@ -723,6 +734,10 @@
           columnInputs.partnerPrice.value = config.partner.price;
           columnInputs.partnerTime.value = config.partner.time;
           columnInputs.partnerRefund.value = config.partner.refund;
+          columnInputs.partnerIgnore.value =
+            typeof config.partner.ignore === 'string'
+              ? config.partner.ignore
+              : '';
           columnInputs.afcKey.value = config.afc.key;
           columnInputs.afcPrice.value = config.afc.price;
           columnInputs.afcTime.value = config.afc.time;

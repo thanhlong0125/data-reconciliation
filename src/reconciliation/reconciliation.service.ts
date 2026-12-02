@@ -25,6 +25,7 @@ export interface ReconciliationColumns {
 const FILE_TIMEZONE = 'Asia/Ho_Chi_Minh';
 const CALENDAR_DATE_FORMAT = 'YYYY-MM-DD HH:mm:ss';
 const REFUND_STATUSES = new Set(['hoàn tiền', 'hoàn trả', '0']);
+const IGNORE_STATUSES = new Set(['2', 'loại bỏ']);
 
 const ENGLISH_MONTH_NUMBERS: Record<string, string> = {
   jan: '01',
@@ -243,6 +244,7 @@ export class ReconciliationService {
       config.partner,
       config.afc,
       config.partner.refund?.trim() || undefined,
+      config.partner.ignore?.trim() || undefined,
       config.ignoreFailedPartnerTransactions,
     );
   }
@@ -308,6 +310,7 @@ export class ReconciliationService {
     columns: ReconciliationColumns,
     dateRange: DateRange,
     keyRefund?: string,
+    keyIgnore?: string,
   ): Promise<DataSet> {
     const selectedColumnsForInput = [
       columns.key,
@@ -325,6 +328,7 @@ export class ReconciliationService {
       columns.time,
       dateRange,
       keyRefund,
+      keyIgnore,
     );
   }
 
@@ -515,6 +519,7 @@ export class ReconciliationService {
     partnerColumns: ReconciliationConfigDocument['partner'],
     afcColumns: ReconciliationConfigDocument['afc'],
     keyRefund: string | undefined,
+    keyIgnore: string | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
   ): Promise<Buffer> {
     const [partner, afc] = await Promise.all([
@@ -524,6 +529,7 @@ export class ReconciliationService {
         partnerColumns,
         dateRange,
         keyRefund,
+        keyIgnore,
       ),
       this.readReconciliationRows(afcFile, 'afcFile', afcColumns, dateRange),
     ]);
@@ -871,6 +877,7 @@ export class ReconciliationService {
     dateColumn: string,
     dateRange: DateRange,
     refundStatusColumn?: string,
+    ignoreStatusColumn?: string,
   ): Promise<DataSet> {
     if (!file.originalname.toLowerCase().endsWith('.xlsx')) {
       throw new BadRequestException(`${fileLabel} phải là file Excel .xlsx.`);
@@ -920,6 +927,7 @@ export class ReconciliationService {
         let priceColumnIndex = 0;
         let dateColumnIndex = 0;
         let refundStatusColumnIndex: number | undefined;
+        let ignoreStatusColumnIndex: number | undefined;
         let fullHeaderCount = 0;
 
         for await (const row of worksheet) {
@@ -959,6 +967,9 @@ export class ReconciliationService {
             refundStatusColumnIndex = refundStatusColumn
               ? findColumn(refundStatusColumn)
               : undefined;
+            ignoreStatusColumnIndex = ignoreStatusColumn
+              ? findColumn(ignoreStatusColumn)
+              : undefined;
             headersFound = true;
             continue;
           }
@@ -969,6 +980,18 @@ export class ReconciliationService {
           if (!row.hasValues) {
             continue;
           }
+          const isIgnored =
+            ignoreStatusColumnIndex !== undefined &&
+            IGNORE_STATUSES.has(
+              row
+                .getCell(ignoreStatusColumnIndex)
+                .text.trim()
+                .toLocaleLowerCase('vi-VN'),
+            );
+          if (isIgnored) {
+            continue;
+          }
+
           const isRefund =
             refundStatusColumnIndex !== undefined &&
             REFUND_STATUSES.has(
