@@ -524,7 +524,7 @@
           <div class="field">
             <label class="field-label" for="endpoint">Địa chỉ API <span class="required"
                 aria-hidden="true">*</span></label>
-            <input id="endpoint" type="text" value="/reconciliation/readfile" disabled
+            <input id="endpoint" type="text" value="/reconciliation/readfile/async" disabled
               aria-describedby="endpointHint">
             <p class="hint" id="endpointHint">Địa chỉ API được cấu hình sẵn.</p>
           </div>
@@ -627,7 +627,7 @@
 
   <script>
     (() => {
-      const API_URL = '/reconciliation/readfile';
+      const API_URL = '/reconciliation/readfile/async';
       const form = document.getElementById('reconciliationForm');
       const code = document.getElementById('code');
       const errorBox = document.getElementById('errorBox');
@@ -722,7 +722,6 @@
             typeof config.partner.key !== 'string' ||
             typeof config.partner.price !== 'string' ||
             typeof config.partner.time !== 'string' ||
-            typeof config.partner.refund !== 'string' ||
             typeof config.afc.key !== 'string' ||
             typeof config.afc.price !== 'string' ||
             typeof config.afc.time !== 'string'
@@ -733,7 +732,8 @@
           columnInputs.partnerKey.value = config.partner.key;
           columnInputs.partnerPrice.value = config.partner.price;
           columnInputs.partnerTime.value = config.partner.time;
-          columnInputs.partnerRefund.value = config.partner.refund;
+          columnInputs.partnerRefund.value =
+            config.partner.refundHandling?.key || '';
           columnInputs.partnerIgnore.value =
             typeof config.partner.ignore === 'string'
               ? config.partner.ignore
@@ -843,6 +843,30 @@
         }
       }
 
+      async function waitForReconciliationJob(jobId) {
+        while (true) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          const response = await fetch(
+            `/reconciliation/jobs/${encodeURIComponent(jobId)}`,
+            { cache: 'no-store' },
+          );
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
+
+          const job = await response.json();
+          if (job.status === 'failed') {
+            throw new Error(job.error || 'Không thể tạo file đối soát.');
+          }
+          if (job.status === 'completed') {
+            return;
+          }
+          if (job.status !== 'queued' && job.status !== 'processing') {
+            throw new Error('Trạng thái xử lý job không hợp lệ.');
+          }
+        }
+      }
+
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
         clearError();
@@ -872,7 +896,9 @@
           code.value &&
           Object.values(columnInputs).some(
             (input) =>
-              input !== columnInputs.partnerRefund && !input.value.trim(),
+              input !== columnInputs.partnerRefund &&
+              input !== columnInputs.partnerIgnore &&
+              !input.value.trim(),
           )
         ) {
           validate(
@@ -901,19 +927,17 @@
             throw new Error(await getErrorMessage(response));
           }
 
-          const blob = await response.blob();
-          if (!blob.size) {
-            throw new Error('API trả về file rỗng.');
+          const job = await response.json();
+          if (typeof job.jobId !== 'string' || !job.jobId) {
+            throw new Error('API không trả về mã job hợp lệ.');
           }
 
-          const downloadUrl = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = downloadUrl;
-          link.download = 'giao-dich-hoan-tien.xlsx';
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+          submitButton.textContent = 'Đang xử lý nền...';
+          await waitForReconciliationJob(job.jobId);
+          submitButton.textContent = 'Đang tải file...';
+          window.location.assign(
+            `/reconciliation/jobs/${encodeURIComponent(job.jobId)}/download`,
+          );
         } catch (error) {
           console.error('Reconciliation failed:', error);
           showError(error.message || 'Có lỗi xảy ra khi xử lý đối soát.');

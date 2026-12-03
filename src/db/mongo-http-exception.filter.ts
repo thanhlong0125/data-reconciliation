@@ -33,7 +33,8 @@ export class MongoHttpExceptionFilter implements ExceptionFilter {
     const isUploadValidationError =
       statusCode < 500 &&
       (request.path === '/reconciliation/upload' ||
-        request.path === '/reconciliation/readfile');
+        request.path === '/reconciliation/readfile' ||
+        request.path === '/reconciliation/readfile/async');
 
     await this.mongoLogService.recordSystemEvent(
       isUploadValidationError ? 'upload_validation_error' : 'api_error',

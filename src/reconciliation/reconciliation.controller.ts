@@ -2,6 +2,8 @@ import {
   BadRequestException,
   Body,
   Controller,
+  HttpCode,
+  HttpStatus,
   Get,
   Param,
   Post,
@@ -22,6 +24,7 @@ import { MongoLogService } from '../db/mongo-log.service';
 import { B2StorageService } from './B2Storage.service';
 import { ReconciliationService } from './reconciliation.service';
 import type { DateRange } from './reconciliation.service';
+import { ReconciliationJobService } from './reconciliation-job.service';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 
 function isValidDate(value: string): boolean {
@@ -45,6 +48,7 @@ function isValidDate(value: string): boolean {
 export class ReconciliationController {
   constructor(
     private readonly reconciliationService: ReconciliationService,
+    private readonly reconciliationJobService: ReconciliationJobService,
     private readonly mongoLogService: MongoLogService,
     private readonly b2StorageService: B2StorageService,
   ) { }
@@ -62,7 +66,7 @@ export class ReconciliationController {
     }
 
     return this.reconciliationService.getCodeConfig(code);
-  }
+  }   
 
   @Post('upload')
   @UseInterceptors(
@@ -208,6 +212,88 @@ export class ReconciliationController {
         afcFilename: afcFile.originalname,
       },
     );
+    response
+      .set({
+        'Content-Type':
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition':
+          'attachment; filename="doi-soat-1-1.xlsx"',
+      })
+      .end(output);
+  }
+
+  @Post('readfile/async')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseInterceptors(
+    FileFieldsInterceptor(
+      [
+        { name: 'partnerFile', maxCount: 1 },
+        { name: 'afcFile', maxCount: 1 },
+      ],
+      { limits: { fileSize: 70 * 1024 * 1024, files: 2 } },
+    ),
+  )
+  startReconciliationJob(
+    @UploadedFiles()
+    files: {
+      partnerFile?: UploadedExcelFile[];
+      afcFile?: UploadedExcelFile[];
+    },
+    @Body()
+    body: {
+      code?: string;
+      fromDate?: string;
+      toDate?: string;
+    },
+    @Req() request: Request,
+  ): { jobId: string; status: string } {
+    const partnerFile = files?.partnerFile?.[0];
+    const afcFile = files?.afcFile?.[0];
+    const code = Number(body?.code);
+    if (!partnerFile || !afcFile) {
+      throw new BadRequestException(
+        'Vui lòng tải lên đủ partnerFile và afcFile.',
+      );
+    }
+    if (!Number.isInteger(code)) {
+      throw new BadRequestException('Vui lòng chọn mã đối soát hợp lệ.');
+    }
+
+    const fromDate = body?.fromDate?.trim() ?? '';
+    const toDate = body?.toDate?.trim() ?? '';
+    if (!isValidDate(fromDate) || !isValidDate(toDate)) {
+      throw new BadRequestException(
+        'Vui lòng nhập Từ ngày và Đến ngày hợp lệ.',
+      );
+    }
+    if (fromDate > toDate) {
+      throw new BadRequestException('Từ ngày không được sau ngày kết thúc.');
+    }
+
+    return this.reconciliationJobService.submit({
+      afcFile,
+      partnerFile,
+      code,
+      dateRange: { fromDate, toDate },
+      owner: request.ip,
+    });
+  }
+
+  @Get('jobs/:jobId')
+  getReconciliationJobStatus(
+    @Param('jobId') jobId: string,
+    @Req() request: Request,
+  ) {
+    return this.reconciliationJobService.getStatus(jobId, request.ip);
+  }
+
+  @Get('jobs/:jobId/download')
+  downloadReconciliationJob(
+    @Param('jobId') jobId: string,
+    @Req() request: Request,
+    @Res() response: Response,
+  ): void {
+    const output = this.reconciliationJobService.getOutput(jobId, request.ip);
     response
       .set({
         'Content-Type':

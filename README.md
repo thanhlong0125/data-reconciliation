@@ -15,6 +15,20 @@ until its source API and reconciliation settings are configured.
 `GET /reconciliation/codes` returns the available reconciliation codes and
 names used to populate the payment-channel selector.
 
+## Run with Docker Compose
+
+Create a project-root `.env` containing `B2_BUCKET_NAME`, `B2_ENDPOINT`,
+`B2_KEY_ID`, and `B2_APPLICATION_KEY`. The Compose file starts MongoDB and
+overrides `MONGODB_URI` with `mongodb://mongo:27017`; `MONGODB_DATABASE` is read
+from `.env`. MongoDB data persists in the `mongodb_data` volume. The `.env` file
+is passed to the app container at runtime and excluded from the image.
+
+Start the app with `docker compose up --build -d`, then open
+`http://localhost:1111` when `.env` has `PORT=1111`. The `PORT` value controls
+both the host and container port. View logs with `docker compose logs -f app`
+and stop the app with `docker compose down`. Use `docker compose down -v` only
+if you also want to delete the MongoDB data volume.
+
 ## MongoDB logs
 
 Set `MONGODB_URI` to enable MongoDB logging. Optionally set
@@ -68,6 +82,31 @@ During reconciliation, Excel date/time values are normalized to
 Each workbook must contain exactly one worksheet named `data` or `sheet1`
 (case-insensitive). The API validates the worksheet and reads its rows in the
 same streaming pass, avoiding a separate full-workbook parse.
+
+Refund handling is configured on the partner reconciliation config with
+`refundHandling: { key: 'Loại GD', active: true, mode: 'REMOVE_ONLY' | 'PAIR' }`.
+`key` is optional and names the partner column containing refund status; when
+omitted, no refund rows are detected. `REMOVE_ONLY`, or `active: false` with a
+configured key, keeps detected refunds in the `Hoàn tiền` sheet and excludes
+them from normal reconciliation. In `PAIR` mode, a refund is kept in that
+sheet and its original transaction is removed from both files only when a
+one-to-one match exists on both sides. If no pair is found, the refund is
+omitted from the sheet and the same-key partner transaction is excluded. AFC
+rows are only excluded when a one-to-one pair is found. Configurations that
+used `partner.refund` must move that column name to
+`partner.refundHandling.key` and include the new `refundHandling` object.
+
+For background processing, `POST /reconciliation/readfile/async` accepts the
+same multipart fields and returns `202 Accepted` with a `jobId`. Poll
+`GET /reconciliation/jobs/:jobId` until the status is `completed`, then fetch
+the workbook from `GET /reconciliation/jobs/:jobId/download`. The web UI polls
+the job and starts the download automatically. The original synchronous
+`POST /reconciliation/readfile` endpoint remains available.
+
+Async job status and output are kept in process memory. Jobs are lost if the
+server restarts, and status/download requests must reach the same server
+instance. One job runs at a time, with one additional job allowed in the queue.
+Completed and failed results are retained for 30 minutes.
 
 ## Scheduled reconciliation
 

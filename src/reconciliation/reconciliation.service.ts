@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import { MongoLogService } from '../db/mongo-log.service';
 import type {
   CutKeyConfig,
+  RefundHandlingConfig,
   ReconciliationConfigDocument,
 } from '../db/models/reconciliation-config.model';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
@@ -62,6 +63,7 @@ interface DataRow {
 }
 
 interface RefundRow {
+  key: string;
   fullValues: ExcelJS.CellValue[];
 }
 
@@ -80,6 +82,7 @@ interface PriceDifferenceRow {
 }
 
 interface ReconciliationMatchResult {
+  refundRows: RefundRow[];
   partnerUnmatchedRows: DataRow[];
   partnerExtraRows: DataRow[];
   afcUnmatchedRows: DataRow[];
@@ -237,14 +240,22 @@ export class ReconciliationService {
         `Cấu hình cột đối soát cho "${config.name}" chưa đầy đủ.`,
       );
     }
+    const refundHandling = config.partner.refundHandling;
+    if (refundHandling && typeof refundHandling.active !== 'boolean') {
+      throw new BadRequestException(
+        `Cấu hình xử lý hoàn tiền cho "${config.name}" không hợp lệ.`,
+      );
+    }
+
     return this.reconcileFiles(
       afcFile,
       partnerFile,
       dateRange,
       config.partner,
       config.afc,
-      config.partner.refund?.trim() || undefined,
+      refundHandling?.key?.trim() || undefined,
       config.partner.ignore?.trim() || undefined,
+      refundHandling,
       config.ignoreFailedPartnerTransactions,
     );
   }
@@ -520,6 +531,7 @@ export class ReconciliationService {
     afcColumns: ReconciliationConfigDocument['afc'],
     keyRefund: string | undefined,
     keyIgnore: string | undefined,
+    refundHandling: RefundHandlingConfig | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
   ): Promise<Buffer> {
     const [partner, afc] = await Promise.all([
@@ -534,25 +546,29 @@ export class ReconciliationService {
       this.readReconciliationRows(afcFile, 'afcFile', afcColumns, dateRange),
     ]);
 
+    let filteredPartner = this.filterByDateRange(
+      partner,
+      2,
+      partnerColumns.time,
+      dateRange,
+      'partnerFile',
+      ignoreFailedPartnerTransactions,
+    );
+    let filteredAfc = this.filterByDateRange(
+      afc,
+      2,
+      afcColumns.time,
+      dateRange,
+      'afcFile',
+    );
+
     return this.recociliation(
-      this.filterByDateRange(
-        partner,
-        2,
-        partnerColumns.time,
-        dateRange,
-        'partnerFile',
-        ignoreFailedPartnerTransactions,
-      ),
-      this.filterByDateRange(
-        afc,
-        2,
-        afcColumns.time,
-        dateRange,
-        'afcFile',
-      ),
+      filteredPartner,
+      filteredAfc,
       afcColumns.addKey,
       afcColumns.cutKey,
       partnerColumns.cutKey,
+      refundHandling?.active === true && refundHandling.mode === 'PAIR',
     );
   }
   private async recociliation(
@@ -561,9 +577,19 @@ export class ReconciliationService {
     addKeyAFC?: string,
     cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
+    pairRefunds = false,
   ): Promise<Buffer> {
+    const matches = this.matchRows(
+      partnerData.rows,
+      afcData.rows,
+      addKeyAFC,
+      cutKeyAFC,
+      cutKeyPartner,
+      partnerData.refundRows,
+      pairRefunds,
+    );
     const result = new ExcelJS.Workbook();
-    if (partnerData.refundRows.length || afcData.refundRows.length) {
+    if (matches.refundRows.length || afcData.refundRows.length) {
       const refundHeaders = Array.from(
         new Set([...partnerData.fullHeaders, ...afcData.fullHeaders]),
       );
@@ -577,11 +603,11 @@ export class ReconciliationService {
       hoanTien.addRow(['Nguồn', ...refundHeaders]);
 
       const refundRowCount = Math.max(
-        partnerData.refundRows.length,
+        matches.refundRows.length,
         afcData.refundRows.length,
       );
       for (let index = 0; index < refundRowCount; index += 1) {
-        const partnerRow = partnerData.refundRows[index];
+        const partnerRow = matches.refundRows[index];
         if (partnerRow) {
           hoanTien.addRow([
             'partnerFile',
@@ -609,13 +635,6 @@ export class ReconciliationService {
       }
     }
 
-    const matches = this.matchRows(
-      partnerData.rows,
-      afcData.rows,
-      addKeyAFC,
-      cutKeyAFC,
-      cutKeyPartner,
-    );
     const partnerThuDuRows = matches.partnerUnmatchedRows;
     const partnerNhieuHonAfcRows = matches.partnerExtraRows;
     const afcThuDuRows = matches.afcUnmatchedRows;
@@ -720,41 +739,54 @@ export class ReconciliationService {
     return Buffer.from(await result.xlsx.writeBuffer());
   }
 
+  private cutKey(key: string, config?: CutKeyConfig): string {
+    if (!config) {
+      return key.trim();
+    }
+    const trimmedKey = key.trim();
+    const delimiter = config.key.toLocaleLowerCase('vi-VN');
+    if (!delimiter) {
+      return trimmedKey;
+    }
+    const parts = trimmedKey.split(delimiter);
+    return parts[config.index]?.trim() ?? trimmedKey;
+  }
+
+  private normalizePartnerKey(
+    key: string,
+    cutKeyPartner?: CutKeyConfig,
+  ): string {
+    return this.cutKey(key, cutKeyPartner);
+  }
+
+  private normalizeAfcKey(
+    key: string,
+    addKeyAFC?: string,
+    cutKeyAFC?: CutKeyConfig,
+  ): string {
+    const keyAfterCut = this.cutKey(key, cutKeyAFC);
+    const normalizedPrefix = addKeyAFC?.toLocaleLowerCase('vi-VN');
+    if (!normalizedPrefix || keyAfterCut.startsWith(normalizedPrefix)) {
+      return keyAfterCut;
+    }
+    return `${normalizedPrefix}${keyAfterCut}`;
+  }
+
   private matchRows(
     partnerRows: DataRow[],
     afcRows: DataRow[],
     addKeyAFC?: string,
     cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
+    refundRows: RefundRow[] = [],
+    pairRefunds = false,
   ): ReconciliationMatchResult {
     type KeyBucket = { rows: DataRow[]; processedCount: number };
 
-    const addPrefix = (key: string, prefix?: string): string => {
-      const normalizedPrefix = prefix?.toLocaleLowerCase('vi-VN');
-      if (!normalizedPrefix || key.startsWith(normalizedPrefix)) {
-        return key;
-      }
-      return `${normalizedPrefix}${key}`;
-    };
-
-    const cutKey = (key: string, config?: CutKeyConfig, name?: string): string => {
-      if (!config) {
-        return key.trim();
-      }
-      const trimmedKey = key.trim();
-      const delimiter = config.key.toLocaleLowerCase('vi-VN');
-      if (!delimiter) {
-        return trimmedKey;
-      }
-      const parts = trimmedKey.split(delimiter);
-      return parts[config.index]?.trim() ?? trimmedKey;
-    };
-
-    const normalizePartnerKey = (row: DataRow): string =>cutKey(row.key, cutKeyPartner);
-    const normalizeAfcKey = (row: DataRow): string => {
-      const keyAfterCut = cutKey(row.key, cutKeyAFC);
-      return addPrefix(keyAfterCut, addKeyAFC);
-    };
+    const normalizePartnerRowKey = (row: DataRow): string =>
+      this.normalizePartnerKey(row.key, cutKeyPartner);
+    const normalizeAfcRowKey = (row: DataRow): string =>
+      this.normalizeAfcKey(row.key, addKeyAFC, cutKeyAFC);
     const partnerRowsByKey = new Map<string, KeyBucket>();
     const afcRowsByKey = new Map<string, KeyBucket>();
     const addToBucket = (
@@ -776,18 +808,63 @@ export class ReconciliationService {
       if (partnerRow?.key) {
         addToBucket(
           partnerRowsByKey,
-          normalizePartnerKey(partnerRow),
+          normalizePartnerRowKey(partnerRow),
           partnerRow,
         );
       }
 
       const afcRow = afcRows[index];
       if (afcRow?.key) {
-        addToBucket(afcRowsByKey, normalizeAfcKey(afcRow), afcRow);
+        addToBucket(afcRowsByKey, normalizeAfcRowKey(afcRow), afcRow);
       }
     }
 
+    const partnerExcludedRows = new Set<DataRow>();
+    const afcExcludedRows = new Set<DataRow>();
+    const outputRefundRows = pairRefunds ? [] : refundRows;
+    if (pairRefunds) {
+      const refundOccurrences = new Map<string, number>();
+      for (const refundRow of refundRows) {
+        if (!refundRow.key) {
+          continue;
+        }
+
+        const key = this.normalizePartnerKey(refundRow.key, cutKeyPartner);
+        const occurrence = refundOccurrences.get(key) ?? 0;
+        refundOccurrences.set(key, occurrence + 1);
+        const partnerRow = partnerRowsByKey.get(key)?.rows[occurrence];
+        const afcRow = afcRowsByKey.get(key)?.rows[occurrence];
+        if (partnerRow && afcRow) {
+          partnerExcludedRows.add(partnerRow);
+          afcExcludedRows.add(afcRow);
+          outputRefundRows.push(refundRow);
+        } else if (partnerRow) {
+          partnerExcludedRows.add(partnerRow);
+        }
+      }
+
+      const removePairedRows = (
+        buckets: Map<string, KeyBucket>,
+        excludedRows: Set<DataRow>,
+      ): void => {
+        for (const bucket of buckets.values()) {
+          let writeIndex = 0;
+          for (const row of bucket.rows) {
+            if (!excludedRows.has(row)) {
+              bucket.rows[writeIndex] = row;
+              writeIndex += 1;
+            }
+          }
+          bucket.rows.length = writeIndex;
+        }
+      };
+
+      removePairedRows(partnerRowsByKey, partnerExcludedRows);
+      removePairedRows(afcRowsByKey, afcExcludedRows);
+    }
+
     const matches: ReconciliationMatchResult = {
+      refundRows: outputRefundRows,
       partnerUnmatchedRows: [],
       partnerExtraRows: [],
       afcUnmatchedRows: [],
@@ -801,12 +878,12 @@ export class ReconciliationService {
 
     for (let index = 0; index < rowCount; index += 1) {
       const partnerRow = partnerRows[index];
-      if (partnerRow) {
+      if (partnerRow && !partnerExcludedRows.has(partnerRow)) {
         if (!partnerRow.key) {
           matches.partnerExtraRows.push(partnerRow);
           matches.partnerExtraAmount += partnerRow.price;
         } else {
-          const key = normalizePartnerKey(partnerRow);
+          const key = normalizePartnerRowKey(partnerRow);
           const sourceBucket = partnerRowsByKey.get(key);
           if (sourceBucket) {
             const occurrence = sourceBucket.processedCount;
@@ -836,12 +913,12 @@ export class ReconciliationService {
       }
 
       const afcRow = afcRows[index];
-      if (afcRow) {
+      if (afcRow && !afcExcludedRows.has(afcRow)) {
         if (!afcRow.key) {
           matches.afcExtraRows.push(afcRow);
           matches.afcExtraAmount += afcRow.price;
         } else {
-          const key = normalizeAfcKey(afcRow);
+          const key = normalizeAfcRowKey(afcRow);
           const sourceBucket = afcRowsByKey.get(key);
           if (sourceBucket) {
             const occurrence = sourceBucket.processedCount;
@@ -980,46 +1057,23 @@ export class ReconciliationService {
           if (!row.hasValues) {
             continue;
           }
-          const isIgnored =
-            ignoreStatusColumnIndex !== undefined &&
-            IGNORE_STATUSES.has(
-              row
-                .getCell(ignoreStatusColumnIndex)
-                .text.trim()
-                .toLocaleLowerCase('vi-VN'),
-            );
-          if (isIgnored) {
+          if (this.isIgnoredRow(row, ignoreStatusColumnIndex)) {
             continue;
           }
 
-          const isRefund =
-            refundStatusColumnIndex !== undefined &&
-            REFUND_STATUSES.has(
-              row
-                .getCell(refundStatusColumnIndex)
-                .text.trim()
-                .toLocaleLowerCase('vi-VN'),
-            );
-
-          if (isRefund) {
-            if (
-              !this.isInDateRange(
-                row.getCell(dateColumnIndex).value,
-                row.number,
-                dateColumn,
-                dateRange,
-                fileLabel,
-              )
-            ) {
-              continue;
-            }
-
-            refundRows.push({
-              fullValues: Array.from(
-                { length: fullHeaderCount },
-                (_, index) => row.getCell(index + 1).value,
-              ),
-            });
+          if (
+            this.handleRefundRow(
+              row,
+              refundStatusColumnIndex,
+              keyColumnIndex,
+              dateColumnIndex,
+              dateColumn,
+              dateRange,
+              fileLabel,
+              fullHeaderCount,
+              refundRows,
+            )
+          ) {
             continue;
           }
 
@@ -1058,6 +1112,74 @@ export class ReconciliationService {
       refundRows,
       dateColumn,
     };
+  }
+
+  private isIgnoredRow(
+    row: ExcelJS.Row,
+    statusColumnIndex: number | undefined,
+  ): boolean {
+    return (
+      statusColumnIndex !== undefined &&
+      IGNORE_STATUSES.has(
+        row
+          .getCell(statusColumnIndex)
+          .text.trim()
+          .toLocaleLowerCase('vi-VN'),
+      )
+    );
+  }
+
+  private isRefundRow(
+    row: ExcelJS.Row,
+    statusColumnIndex: number | undefined,
+  ): boolean {
+    return (
+      statusColumnIndex !== undefined &&
+      REFUND_STATUSES.has(
+        row
+          .getCell(statusColumnIndex)
+          .text.trim()
+          .toLocaleLowerCase('vi-VN'),
+      )
+    );
+  }
+
+  private handleRefundRow(
+    row: ExcelJS.Row,
+    statusColumnIndex: number | undefined,
+    keyColumnIndex: number,
+    dateColumnIndex: number,
+    dateColumn: string,
+    dateRange: DateRange,
+    fileLabel: string,
+    fullHeaderCount: number,
+    refundRows: RefundRow[],
+  ): boolean {
+    if (!this.isRefundRow(row, statusColumnIndex)) {
+      return false;
+    }
+
+    if (
+      this.isInDateRange(
+        row.getCell(dateColumnIndex).value,
+        row.number,
+        dateColumn,
+        dateRange,
+        fileLabel,
+      )
+    ) {
+      const keyCell = row.getCell(keyColumnIndex);
+      const displayKey = this.readKeyAsString(keyCell.value, keyCell.text);
+      refundRows.push({
+        key: displayKey.toLocaleLowerCase('vi-VN'),
+        fullValues: Array.from(
+          { length: fullHeaderCount },
+          (_, index) => row.getCell(index + 1).value,
+        ),
+      });
+    }
+
+    return true;
   }
 
   private normalizeHeader(header: string): string {
