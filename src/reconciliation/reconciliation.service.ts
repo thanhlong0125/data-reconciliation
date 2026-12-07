@@ -88,6 +88,7 @@ interface ReconciliationMatchResult {
   afcUnmatchedRows: DataRow[];
   afcExtraRows: DataRow[];
   priceDifferenceRows: PriceDifferenceRow[];
+  pairedRefundAmount: number;
   partnerUnmatchedAmount: number;
   partnerExtraAmount: number;
   afcUnmatchedAmount: number;
@@ -257,6 +258,7 @@ export class ReconciliationService {
       config.partner.ignore?.trim() || undefined,
       refundHandling,
       config.ignoreFailedPartnerTransactions,
+      config.name,
     );
   }
 
@@ -533,6 +535,7 @@ export class ReconciliationService {
     keyIgnore: string | undefined,
     refundHandling: RefundHandlingConfig | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
+    partnerName: string,
   ): Promise<Buffer> {
     const [partner, afc] = await Promise.all([
       this.readReconciliationRows(
@@ -569,6 +572,7 @@ export class ReconciliationService {
       afcColumns.cutKey,
       partnerColumns.cutKey,
       refundHandling?.active === true && refundHandling.mode === 'PAIR',
+      partnerName,
     );
   }
   private async recociliation(
@@ -578,6 +582,7 @@ export class ReconciliationService {
     cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
     pairRefunds = false,
+    partnerName = 'Đối tác',
   ): Promise<Buffer> {
     const matches = this.matchRows(
       partnerData.rows,
@@ -672,6 +677,18 @@ export class ReconciliationService {
       `Có ${priceDifferenceRows.length} giao dịch khớp mã nhưng lệch giá`,
       'Giá lệch',
     ]);
+    if (pairRefunds) {
+      const refundCount = matches.refundRows.length;
+      const refundAmount = matches.pairedRefundAmount.toLocaleString('vi-VN');
+      const refundTransaction =
+        refundCount === 1 ? 'giao dịch này' : 'các giao dịch này';
+      tongHopGiaiTrinh.addRow([
+        6,
+        `Có ${refundCount} giao dịch trị giá ${refundAmount} VNĐ cả AFC và ${partnerName} đều hoàn tất ghi nhận giao dịch, ` +
+          `nhưng ${partnerName} lại hoàn tiền cho ${refundTransaction}`,
+        'Hoàn tiền',
+      ]);
+    }
 
     const giaLech =
       priceDifferenceRows.length > 0
@@ -822,6 +839,7 @@ export class ReconciliationService {
     const partnerExcludedRows = new Set<DataRow>();
     const afcExcludedRows = new Set<DataRow>();
     const outputRefundRows = pairRefunds ? [] : refundRows;
+    let pairedRefundAmount = 0;
     if (pairRefunds) {
       const refundOccurrences = new Map<string, number>();
       for (const refundRow of refundRows) {
@@ -838,6 +856,7 @@ export class ReconciliationService {
           partnerExcludedRows.add(partnerRow);
           afcExcludedRows.add(afcRow);
           outputRefundRows.push(refundRow);
+          pairedRefundAmount += partnerRow.price;
         } else if (partnerRow) {
           partnerExcludedRows.add(partnerRow);
         }
@@ -870,6 +889,7 @@ export class ReconciliationService {
       afcUnmatchedRows: [],
       afcExtraRows: [],
       priceDifferenceRows: [],
+      pairedRefundAmount,
       partnerUnmatchedAmount: 0,
       partnerExtraAmount: 0,
       afcUnmatchedAmount: 0,

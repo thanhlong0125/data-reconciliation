@@ -95,6 +95,8 @@ omitted from the sheet and the same-key partner transaction is excluded. AFC
 rows are only excluded when a one-to-one pair is found. Configurations that
 used `partner.refund` must move that column name to
 `partner.refundHandling.key` and include the new `refundHandling` object.
+In `PAIR` mode, `TongHopGiaiTrinh` also reports the count and total value of
+paired refunds as `Thu bù - Hoàn tiền`.
 
 For background processing, `POST /reconciliation/readfile/async` accepts the
 same multipart fields and returns `202 Accepted` with a `jobId`. Poll
