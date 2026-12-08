@@ -98,17 +98,12 @@ used `partner.refund` must move that column name to
 In `PAIR` mode, `TongHopGiaiTrinh` also reports the count and total value of
 paired refunds as `Thu bù - Hoàn tiền`.
 
-For background processing, `POST /reconciliation/readfile/async` accepts the
-same multipart fields and returns `202 Accepted` with a `jobId`. Poll
-`GET /reconciliation/jobs/:jobId` until the status is `completed`, then fetch
-the workbook from `GET /reconciliation/jobs/:jobId/download`. The web UI polls
-the job and starts the download automatically. The original synchronous
-`POST /reconciliation/readfile` endpoint remains available.
-
-Async job status and output are kept in process memory. Jobs are lost if the
-server restarts, and status/download requests must reach the same server
-instance. One job runs at a time, with one additional job allowed in the queue.
-Completed and failed results are retained for 30 minutes.
+`POST /reconciliation/readfile/async` accepts the same multipart fields and,
+after validation succeeds, returns `202 Accepted` with
+`{ success: true, status: "processing", message }`. Workbook generation,
+B2 upload, and MongoDB metadata persistence continue in the background. The
+original synchronous `POST /reconciliation/readfile` endpoint remains
+available.
 
 ## Scheduled reconciliation
 

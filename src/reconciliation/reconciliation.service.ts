@@ -95,9 +95,23 @@ interface ReconciliationMatchResult {
   afcExtraAmount: number;
 }
 
+interface PreparedReconciliation {
+  partner: DataSet;
+  afc: DataSet;
+  afcAddKey?: string;
+  afcCutKey?: CutKeyConfig;
+  partnerCutKey?: CutKeyConfig;
+  pairRefunds: boolean;
+  partnerName: string;
+}
+
 export interface DateRange {
   fromDate: string;
   toDate: string;
+}
+
+export interface BackgroundReconciliationResult {
+  outputPromise: Promise<Buffer>;
 }
 
 @Injectable()
@@ -216,12 +230,26 @@ export class ReconciliationService {
     return this.mongoLogService.getReconciliationConfig(code);
   }
 
+  checkCodeAndHandle(
+    afcFile: UploadedExcelFile,
+    partnerFile: UploadedExcelFile,
+    code: number,
+    dateRange: DateRange,
+  ): Promise<Buffer>;
+  checkCodeAndHandle(
+    afcFile: UploadedExcelFile,
+    partnerFile: UploadedExcelFile,
+    code: number,
+    dateRange: DateRange,
+    runInBackground: true,
+  ): Promise<BackgroundReconciliationResult>;
   async checkCodeAndHandle(
     afcFile: UploadedExcelFile,
     partnerFile: UploadedExcelFile,
     code: number,
     dateRange: DateRange,
-  ): Promise<Buffer> {
+    runInBackground = false,
+  ): Promise<Buffer | BackgroundReconciliationResult> {
     if (!Number.isInteger(code)) {
       throw new BadRequestException(`Mã code ${code} không hợp lệ.`);
     }
@@ -248,7 +276,7 @@ export class ReconciliationService {
       );
     }
 
-    return this.reconcileFiles(
+    const prepared = await this.prepareReconciliation(
       afcFile,
       partnerFile,
       dateRange,
@@ -260,6 +288,17 @@ export class ReconciliationService {
       config.ignoreFailedPartnerTransactions,
       config.name,
     );
+
+    if (runInBackground) {
+      const outputPromise = new Promise<Buffer>((resolve, reject) => {
+        setImmediate(() => {
+          void this.buildReconciliationOutput(prepared).then(resolve, reject);
+        });
+      });
+      return { outputPromise };
+    }
+
+    return this.buildReconciliationOutput(prepared);
   }
 
   private filterByDateRange(
@@ -525,7 +564,7 @@ export class ReconciliationService {
       : moment(timestamp).tz(FILE_TIMEZONE).format(CALENDAR_DATE_FORMAT);
   }
 
-  private async reconcileFiles(
+  private async prepareReconciliation(
     afcFile: UploadedExcelFile,
     partnerFile: UploadedExcelFile,
     dateRange: DateRange,
@@ -536,7 +575,7 @@ export class ReconciliationService {
     refundHandling: RefundHandlingConfig | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
     partnerName: string,
-  ): Promise<Buffer> {
+  ): Promise<PreparedReconciliation> {
     const [partner, afc] = await Promise.all([
       this.readReconciliationRows(
         partnerFile,
@@ -565,16 +604,32 @@ export class ReconciliationService {
       'afcFile',
     );
 
-    return this.recociliation(
-      filteredPartner,
-      filteredAfc,
-      afcColumns.addKey,
-      afcColumns.cutKey,
-      partnerColumns.cutKey,
-      refundHandling?.active === true && refundHandling.mode === 'PAIR',
+    return {
+      partner: filteredPartner,
+      afc: filteredAfc,
+      afcAddKey: afcColumns.addKey,
+      afcCutKey: afcColumns.cutKey,
+      partnerCutKey: partnerColumns.cutKey,
+      pairRefunds:
+        refundHandling?.active === true && refundHandling.mode === 'PAIR',
       partnerName,
+    };
+  }
+
+  private buildReconciliationOutput(
+    prepared: PreparedReconciliation,
+  ): Promise<Buffer> {
+    return this.recociliation(
+      prepared.partner,
+      prepared.afc,
+      prepared.afcAddKey,
+      prepared.afcCutKey,
+      prepared.partnerCutKey,
+      prepared.pairRefunds,
+      prepared.partnerName,
     );
   }
+
   private async recociliation(
     partnerData: DataSet,
     afcData: DataSet,

@@ -342,6 +342,28 @@
       display: block;
     }
 
+    .status-box {
+      display: none;
+      margin-top: 18px;
+      border: 1px solid #b7dfc5;
+      border-left: 4px solid var(--success);
+      border-radius: 8px;
+      padding: 11px 12px;
+      background: #edf8f0;
+      color: #155b38;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .status-box.visible {
+      display: block;
+    }
+
+    .status-box a {
+      color: inherit;
+      font-weight: 700;
+    }
+
     .actions {
       display: flex;
       align-items: center;
@@ -477,6 +499,7 @@
       </div>
 
       <div id="errorBox" class="error-box" role="alert" aria-live="polite"></div>
+      <div id="statusBox" class="status-box" role="status" aria-live="polite"></div>
 
       <form id="reconciliationForm" method="post" enctype="multipart/form-data" novalidate>
         <div class="steps">
@@ -631,6 +654,7 @@
       const form = document.getElementById('reconciliationForm');
       const code = document.getElementById('code');
       const errorBox = document.getElementById('errorBox');
+      const statusBox = document.getElementById('statusBox');
       const submitButton = document.getElementById('submitButton');
       const partnerFile = document.getElementById('partnerFile');
       const afcFile = document.getElementById('afcFile');
@@ -657,6 +681,24 @@
       function clearError() {
         errorBox.textContent = '';
         errorBox.classList.remove('visible');
+      }
+
+      function showStatus(message, href) {
+        statusBox.textContent = `${message} `;
+        if (href) {
+          const link = document.createElement('a');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = 'Mở file trên B2';
+          statusBox.appendChild(link);
+        }
+        statusBox.classList.add('visible');
+      }
+
+      function clearStatus() {
+        statusBox.textContent = '';
+        statusBox.classList.remove('visible');
       }
 
       async function loadCodes() {
@@ -843,33 +885,10 @@
         }
       }
 
-      async function waitForReconciliationJob(jobId) {
-        while (true) {
-          await new Promise((resolve) => setTimeout(resolve, 1500));
-          const response = await fetch(
-            `/reconciliation/jobs/${encodeURIComponent(jobId)}`,
-            { cache: 'no-store' },
-          );
-          if (!response.ok) {
-            throw new Error(await getErrorMessage(response));
-          }
-
-          const job = await response.json();
-          if (job.status === 'failed') {
-            throw new Error(job.error || 'Không thể tạo file đối soát.');
-          }
-          if (job.status === 'completed') {
-            return;
-          }
-          if (job.status !== 'queued' && job.status !== 'processing') {
-            throw new Error('Trạng thái xử lý job không hợp lệ.');
-          }
-        }
-      }
-
       form.addEventListener('submit', async (event) => {
         event.preventDefault();
         clearError();
+        clearStatus();
 
         allValidatedInputs.forEach(clearFieldError);
 
@@ -927,17 +946,19 @@
             throw new Error(await getErrorMessage(response));
           }
 
-          const job = await response.json();
-          if (typeof job.jobId !== 'string' || !job.jobId) {
-            throw new Error('API không trả về mã job hợp lệ.');
+          const result = await response.json();
+          // if (result.success !== true || result.status !== 'uploaded' || typeof result.link !== 'string') {
+          //   throw new Error('API không trả về trạng thái upload và link hợp lệ.');
+          // }
+          if (
+            result.success !== true ||
+            result.status !== 'processing' ||
+            typeof result.message !== 'string'
+          ) {
+            throw new Error('API không xác nhận đã nhận yêu cầu xử lý.');
           }
-
-          submitButton.textContent = 'Đang xử lý nền...';
-          await waitForReconciliationJob(job.jobId);
-          submitButton.textContent = 'Đang tải file...';
-          window.location.assign(
-            `/reconciliation/jobs/${encodeURIComponent(job.jobId)}/download`,
-          );
+          // showStatus(result.message, fileUrl.href);
+          showStatus(result.message);
         } catch (error) {
           console.error('Reconciliation failed:', error);
           showError(error.message || 'Có lỗi xảy ra khi xử lý đối soát.');
