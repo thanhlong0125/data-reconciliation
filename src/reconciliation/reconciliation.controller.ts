@@ -330,7 +330,7 @@ export class ReconciliationController {
         'Content-Type':
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         'Content-Disposition':
-          'attachment; filename="doi-soat-1-1.xlsx"',
+          'attachment; filename="ket-qua-doi-soat.xlsx"',
       })
       .end(output);
   }

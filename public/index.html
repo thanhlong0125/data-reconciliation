@@ -966,8 +966,9 @@
       }
 
       async function waitForAsyncReconciliation(jobId) {
-        while (true) {
-          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const maxAttempts = 60;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          await new Promise((resolve) => window.setTimeout(resolve, 2000));
           const response = await fetch(
             `${ASYNC_API_URL}/${encodeURIComponent(jobId)}`,
           );
@@ -997,6 +998,10 @@
 
           showStatus(job.message || 'Đang xử lý và upload file lên B2...');
         }
+
+        throw new Error(
+          'Đã kiểm tra trạng thái 60 lần nhưng đối soát vẫn chưa hoàn tất. Tiến trình nền có thể vẫn đang chạy.',
+        );
       }
 
       function validateFormInputs() {
@@ -1158,7 +1163,7 @@
             const downloadUrl = URL.createObjectURL(workbook);
             const downloadLink = document.createElement('a');
             downloadLink.href = downloadUrl;
-            downloadLink.download = 'doi-soat-1-1.xlsx';
+            downloadLink.download = 'ket-qua-doi-soat.xlsx';
             document.body.appendChild(downloadLink);
             downloadLink.click();
             downloadLink.remove();
