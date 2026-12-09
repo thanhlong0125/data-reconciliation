@@ -9,7 +9,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { MongoLogService } from '../db/mongo-log.service';
+import { AuditLogService } from '../db/audit-log.service';
 import type { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 import { ReconciliationService } from './reconciliation.service';
 import type { DateRange } from './reconciliation.service';
@@ -53,7 +53,7 @@ export class ReconciliationJobService
 
   constructor(
     private readonly reconciliationService: ReconciliationService,
-    private readonly mongoLogService: MongoLogService,
+    private readonly auditLogService: AuditLogService,
   ) {}
 
   onModuleInit(): void {
@@ -127,7 +127,7 @@ export class ReconciliationJobService
         input.dateRange,
       );
       job.state = 'completed';
-      void this.mongoLogService
+      void this.auditLogService
         .recordUserAction(input.owner, 'reconciliation', {
           code: input.code,
           fromDate: input.dateRange.fromDate,

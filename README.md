@@ -77,7 +77,9 @@ During reconciliation, Excel date/time values are normalized to
 - `partnerFile`: the partner `.xlsx` workbook.
 - `afcFile`: the AFC `.xlsx` workbook.
 - `code`: a configured reconciliation code.
-- `fromDate` and `toDate`: the inclusive date range in `YYYY-MM-DD HH:MM:SS` format.
+- `fromDate` and `toDate`: optional inclusive date bounds in `YYYY-MM-DD`
+  format. When either bound is missing or invalid, the API includes all data
+  through the current date in `Asia/Ho_Chi_Minh`.
 
 Each workbook must contain exactly one worksheet named `data` or `sheet1`
 (case-insensitive). The API validates the worksheet and reads its rows in the
@@ -98,12 +100,35 @@ used `partner.refund` must move that column name to
 In `PAIR` mode, `TongHopGiaiTrinh` also reports the count and total value of
 paired refunds as `Thu bù - Hoàn tiền`.
 
-`POST /reconciliation/readfile/async` accepts the same multipart fields and,
-after validation succeeds, returns `202 Accepted` with
-`{ success: true, status: "processing", message }`. Workbook generation,
-B2 upload, and MongoDB metadata persistence continue in the background. The
-original synchronous `POST /reconciliation/readfile` endpoint remains
-available.
+First, `POST /reconciliation/readfile/validate` accepts the same multipart
+fields as `/readfile` and validates both workbooks. A successful response
+contains `{ success: true, status: "validated", validationId, message }`.
+Pass the one-time ID as JSON `{ "validationId": "..." }` to either
+`POST /reconciliation/readfile` (waits and returns the workbook) or
+`POST /reconciliation/readfile/async` (returns `202 Accepted` with
+`{ success: true, status: "processing", jobId, message }` and continues
+workbook generation, B2 upload, and MongoDB metadata persistence in the
+background). Poll `GET /reconciliation/readfile/async/:jobId` until the status
+is `completed`; the response then includes a `downloadUrl` that streams the
+workbook from B2. A failed background job returns `status: "failed"` and an
+error message.
+Validation IDs expire after 10 minutes and are held in process memory, so both
+requests and status polling must reach the same server instance. Completed job
+status is retained for 30 minutes. The original synchronous
+`POST /reconciliation/readfile` endpoint remains available.
+
+## Log storage
+
+Set `LOG_STORAGE_PROVIDER=mongo` (default) or `LOG_STORAGE_PROVIDER=directus`
+to select where application action and system-event logs are written. MongoDB
+continues to store reconciliation configuration and uploaded-file metadata in
+either mode.
+
+Directus mode requires `DIRECTUS_URL` and a static `DIRECTUS_TOKEN`. Create a
+`log_action` collection with `log_type`, `user_key`, `action`, `event`,
+`details` (JSON), and `created_at` fields. The backend token needs permission
+to create log items; the generic `DirectusService` read/create/update/delete
+helpers also require the corresponding collection permissions.
 
 ## Scheduled reconciliation
 

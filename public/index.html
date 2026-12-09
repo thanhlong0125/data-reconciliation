@@ -342,6 +342,40 @@
       display: block;
     }
 
+    .validation-log-label {
+      display: block;
+      margin: 18px 0 7px;
+      color: var(--navy);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .validation-log {
+      width: 100%;
+      min-height: 92px;
+      resize: vertical;
+      border: 1px solid var(--border-dark);
+      border-radius: 8px;
+      padding: 11px 12px;
+      background: #f8fafc;
+      color: var(--navy);
+      font: inherit;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+
+    .validation-log.error {
+      border-color: #f0bbb5;
+      background: var(--error-pale);
+      color: #7a271a;
+    }
+
+    .validation-log.success {
+      border-color: #b7dfc5;
+      background: #edf8f0;
+      color: #155b38;
+    }
+
     .status-box {
       display: none;
       margin-top: 18px;
@@ -392,6 +426,21 @@
       cursor: pointer;
       box-shadow: 0 8px 18px rgba(8, 127, 114, 0.18);
       transition: background 150ms ease, transform 150ms ease, box-shadow 150ms ease;
+    }
+
+    .action-buttons {
+      display: flex;
+      gap: 10px;
+    }
+
+    .check-button {
+      background: #e8eef4;
+      color: var(--navy);
+    }
+
+    button.check-button:hover {
+      background: #dce5ed;
+      box-shadow: 0 10px 22px rgba(27, 46, 66, 0.12);
     }
 
     .submit-button:hover {
@@ -467,6 +516,10 @@
       .submit-button {
         width: 100%;
       }
+
+      .action-buttons {
+        flex-direction: column;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -500,6 +553,9 @@
 
       <div id="errorBox" class="error-box" role="alert" aria-live="polite"></div>
       <div id="statusBox" class="status-box" role="status" aria-live="polite"></div>
+      <label class="validation-log-label" for="validationLog">Log kiểm tra file</label>
+      <textarea id="validationLog" class="validation-log" rows="4" readonly
+        aria-live="polite">Chưa kiểm tra file.</textarea>
 
       <form id="reconciliationForm" method="post" enctype="multipart/form-data" novalidate>
         <div class="steps">
@@ -545,24 +601,25 @@
           </div>
 
           <div class="field">
-            <label class="field-label" for="endpoint">Địa chỉ API <span class="required"
-                aria-hidden="true">*</span></label>
-            <input id="endpoint" type="text" value="/reconciliation/readfile/async" disabled
-              aria-describedby="endpointHint">
-            <p class="hint" id="endpointHint">Địa chỉ API được cấu hình sẵn.</p>
+            <label class="field-label" for="runMode">Chế độ xử lý</label>
+            <select id="runMode">
+              <option value="async">Chạy nền (readfile/async)</option>
+              <option value="sync">Chờ kết quả (readfile)</option>
+            </select>
+            <p class="hint">Cả hai chế độ đều kiểm tra file trước khi chạy.</p>
           </div>
         </div>
 
-        <div class="field-grid date-range-grid" id="dateRange">
+        <div class="field-grid date-range-grid" id="dateRange" hidden>
           <div class="field">
-            <label class="field-label" for="fromDate">Từ ngày <span class="required" aria-hidden="true">*</span></label>
-            <input id="fromDate" name="fromDate" type="date" required>
+            <label class="field-label" for="fromDate">Từ ngày</label>
+            <input id="fromDate" name="fromDate" type="date">
           </div>
           <div class="field">
-            <label class="field-label" for="toDate">Đến ngày <span class="required" aria-hidden="true">*</span></label>
-            <input id="toDate" name="toDate" type="date" required>
+            <label class="field-label" for="toDate">Đến ngày</label>
+            <input id="toDate" name="toDate" type="date">
           </div>
-          <p class="hint">Lọc theo ngày, bao gồm cả hai đầu mút. Dữ liệu ngày trong file được xử lý theo UTC+0.</p>
+          <p class="hint">Chỉ lọc ngày khi nhập đủ cả hai mốc hợp lệ. Nếu bỏ trống hoặc thiếu một mốc, hệ thống lấy toàn bộ dữ liệu đến hôm nay.</p>
         </div>
 
         <div class="column-header-grid">
@@ -642,7 +699,10 @@
             Chỉ nhận file <strong>.xlsx</strong><br>
             Mỗi file tối đa <strong>60 MB</strong>
           </div>
-          <button id="submitButton" class="submit-button" type="submit">Tạo file đối soát</button>
+          <div class="action-buttons">
+            <button id="checkButton" class="submit-button check-button" type="button">Kiểm tra file</button>
+            <button id="submitButton" class="submit-button" type="submit">Tạo file đối soát</button>
+          </div>
         </div>
       </form>
     </section>
@@ -650,11 +710,16 @@
 
   <script>
     (() => {
-      const API_URL = '/reconciliation/readfile/async';
+      const ASYNC_API_URL = '/reconciliation/readfile/async';
+      const SYNC_API_URL = '/reconciliation/readfile';
+      const VALIDATE_API_URL = '/reconciliation/readfile/validate';
       const form = document.getElementById('reconciliationForm');
       const code = document.getElementById('code');
+      const runMode = document.getElementById('runMode');
       const errorBox = document.getElementById('errorBox');
       const statusBox = document.getElementById('statusBox');
+      const validationLog = document.getElementById('validationLog');
+      const checkButton = document.getElementById('checkButton');
       const submitButton = document.getElementById('submitButton');
       const partnerFile = document.getElementById('partnerFile');
       const afcFile = document.getElementById('afcFile');
@@ -671,6 +736,8 @@
         afcTime: document.getElementById('afcTime'),
       };
       let selectedConfigLoaded = false;
+      let validationId = null;
+      let validationRevision = 0;
       const MAX_SIZE = 60 * 1024 * 1024;
 
       function showError(message) {
@@ -688,9 +755,7 @@
         if (href) {
           const link = document.createElement('a');
           link.href = href;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          link.textContent = 'Mở file trên B2';
+          link.textContent = 'Tải file đối soát';
           statusBox.appendChild(link);
         }
         statusBox.classList.add('visible');
@@ -699,6 +764,12 @@
       function clearStatus() {
         statusBox.textContent = '';
         statusBox.classList.remove('visible');
+      }
+
+      function writeValidationLog(message, state) {
+        validationLog.value = message;
+        validationLog.classList.remove('error', 'success');
+        if (state) validationLog.classList.add(state);
       }
 
       async function loadCodes() {
@@ -863,6 +934,15 @@
       allValidatedInputs.forEach((input) => {
         input.addEventListener(input.type === 'file' || input.tagName === 'SELECT' || input.type === 'date' ? 'change' : 'input', () => {
           clearFieldError(input);
+          validationRevision++;
+          if (validationId) {
+            validationId = null;
+            clearStatus();
+            writeValidationLog(
+              'Dữ liệu đã thay đổi sau khi kiểm tra. Vui lòng kiểm tra lại trước khi chạy.',
+              'error',
+            );
+          }
         });
       });
 
@@ -885,26 +965,55 @@
         }
       }
 
-      form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        clearError();
-        clearStatus();
+      async function waitForAsyncReconciliation(jobId) {
+        while (true) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+          const response = await fetch(
+            `${ASYNC_API_URL}/${encodeURIComponent(jobId)}`,
+          );
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
 
+          const job = await response.json();
+          if (job.status === 'completed') {
+            if (typeof job.downloadUrl !== 'string') {
+              throw new Error('API không trả về link tải file đối soát.');
+            }
+            writeValidationLog(
+              'Đối soát và upload hoàn tất. Bạn có thể tải file bên dưới.',
+              'success',
+            );
+            showStatus(job.message, job.downloadUrl);
+            return;
+          }
+
+          if (job.status === 'failed') {
+            throw new Error(job.error || job.message || 'Đối soát thất bại.');
+          }
+          if (job.status !== 'processing') {
+            throw new Error('API trả về trạng thái đối soát không hợp lệ.');
+          }
+
+          showStatus(job.message || 'Đang xử lý và upload file lên B2...');
+        }
+      }
+
+      function validateFormInputs() {
         allValidatedInputs.forEach(clearFieldError);
 
         let firstInvalidInput = null;
+        const validationErrors = [];
         const validate = (input, message) => {
           if (!message) return;
           setFieldError(input, message);
+          validationErrors.push(message);
           if (!firstInvalidInput) firstInvalidInput = input;
         };
 
         validate(partnerFile, validateFile(partnerFile, 'file đối tác'));
         validate(afcFile, validateFile(afcFile, 'file AFC'));
         validate(code, code.value ? '' : 'Vui lòng chọn mã đối soát.');
-        validate(fromDate, fromDate.value ? '' : 'Vui lòng chọn từ ngày.');
-        validate(toDate, toDate.value ? '' : 'Vui lòng chọn đến ngày.');
-
         if (fromDate.value && toDate.value && fromDate.value > toDate.value) {
           validate(toDate, 'Đến ngày phải lớn hơn hoặc bằng từ ngày.');
         }
@@ -926,44 +1035,147 @@
           );
         }
 
+        return { firstInvalidInput, validationErrors };
+      }
+
+      checkButton.addEventListener('click', async () => {
+        clearError();
+        clearStatus();
+        validationId = null;
+        writeValidationLog('Đang kiểm tra dữ liệu và nội dung file...');
+
+        const { firstInvalidInput, validationErrors } = validateFormInputs();
         if (firstInvalidInput) {
+          writeValidationLog(
+            `Kiểm tra không thành công:\n- ${validationErrors.join('\n- ')}`,
+            'error',
+          );
           firstInvalidInput.focus();
+          validationLog.scrollIntoView({ behavior: 'smooth', block: 'center' });
           return;
         }
 
+        const requestRevision = validationRevision;
         const formData = new FormData(form);
-
+        checkButton.disabled = true;
         submitButton.disabled = true;
-        submitButton.textContent = 'Đang xử lý...';
+        checkButton.textContent = 'Đang kiểm tra...';
 
         try {
-          const response = await fetch(API_URL, {
+          const response = await fetch(VALIDATE_API_URL, {
             method: 'POST',
             body: formData,
           });
-
           if (!response.ok) {
             throw new Error(await getErrorMessage(response));
           }
 
           const result = await response.json();
-          // if (result.success !== true || result.status !== 'uploaded' || typeof result.link !== 'string') {
-          //   throw new Error('API không trả về trạng thái upload và link hợp lệ.');
-          // }
           if (
             result.success !== true ||
-            result.status !== 'processing' ||
+            result.status !== 'validated' ||
+            typeof result.validationId !== 'string' ||
             typeof result.message !== 'string'
           ) {
-            throw new Error('API không xác nhận đã nhận yêu cầu xử lý.');
+            throw new Error('API không xác nhận file đã được kiểm tra.');
           }
-          // showStatus(result.message, fileUrl.href);
-          showStatus(result.message);
+          if (requestRevision !== validationRevision) {
+            throw new Error(
+              'Dữ liệu đã thay đổi trong lúc kiểm tra. Vui lòng kiểm tra lại.',
+            );
+          }
+
+          validationId = result.validationId;
+          writeValidationLog(result.message, 'success');
+          showStatus('Kiểm tra thành công. Bấm “Tạo file đối soát” để chạy.');
+        } catch (error) {
+          writeValidationLog(
+            `Kiểm tra không thành công:\n${error.message || 'Lỗi không xác định.'}`,
+            'error',
+          );
+          validationLog.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } finally {
+          checkButton.disabled = false;
+          submitButton.disabled = false;
+          checkButton.textContent = 'Kiểm tra file';
+        }
+      });
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        clearError();
+        clearStatus();
+
+        if (!validationId) {
+          writeValidationLog(
+            'Vui lòng bấm “Kiểm tra file” và xử lý hết lỗi trước khi chạy.',
+            'error',
+          );
+          checkButton.focus();
+          return;
+        }
+
+        const currentValidationId = validationId;
+        validationId = null;
+        checkButton.disabled = true;
+        submitButton.disabled = true;
+        submitButton.textContent = 'Đang bắt đầu đối soát...';
+
+        try {
+          const isAsync = runMode.value === 'async';
+          const response = await fetch(
+            isAsync ? ASYNC_API_URL : SYNC_API_URL,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ validationId: currentValidationId }),
+            },
+          );
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
+
+          if (isAsync) {
+            const result = await response.json();
+            if (
+              result.success !== true ||
+              result.status !== 'processing' ||
+              typeof result.message !== 'string' ||
+              typeof result.jobId !== 'string'
+            ) {
+              throw new Error('API không xác nhận đã nhận yêu cầu xử lý.');
+            }
+            showStatus(result.message);
+            submitButton.textContent = 'Đang xử lý...';
+            await waitForAsyncReconciliation(result.jobId);
+          } else {
+            const contentType = response.headers.get('content-type') || '';
+            if (!contentType.includes('spreadsheetml')) {
+              throw new Error(await getErrorMessage(response));
+            }
+
+            const workbook = await response.blob();
+            const downloadUrl = URL.createObjectURL(workbook);
+            const downloadLink = document.createElement('a');
+            downloadLink.href = downloadUrl;
+            downloadLink.download = 'doi-soat-1-1.xlsx';
+            document.body.appendChild(downloadLink);
+            downloadLink.click();
+            downloadLink.remove();
+            window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+            writeValidationLog('Đối soát hoàn tất, đã tải workbook.', 'success');
+            showStatus('Đối soát hoàn tất và file đã được tải xuống.');
+          }
         } catch (error) {
           console.error('Reconciliation failed:', error);
           showError(error.message || 'Có lỗi xảy ra khi xử lý đối soát.');
+          writeValidationLog(
+            `Không thể hoàn tất đối soát:\n${error.message || 'Lỗi không xác định.'}`,
+            'error',
+          );
           errorBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
         } finally {
+          checkButton.disabled = false;
           submitButton.disabled = false;
           submitButton.textContent = 'Tạo file đối soát';
         }

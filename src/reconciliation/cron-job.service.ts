@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { MongoLogService } from '../db/mongo-log.service';
+import { AuditLogService } from '../db/audit-log.service';
 import { ReconciliationService } from './reconciliation.service';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 
@@ -28,7 +28,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly reconciliationService: ReconciliationService,
-    private readonly mongoLogService: MongoLogService,
+    private readonly auditLogService: AuditLogService,
   ) {}
 
   onModuleInit(): void {
@@ -137,7 +137,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
       );
       await writeFile(outputPath, output);
       this.logger.log(`Đã tạo file đối soát: ${outputPath}`);
-      await this.mongoLogService.recordSystemEvent('cron_success', {
+      await this.auditLogService.recordSystemEvent('cron_success', {
         code,
         outputPath,
         fromDate,
@@ -147,7 +147,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
       const message =
         error instanceof Error ? error.message : 'Lỗi không xác định.';
       this.logger.error(`Cron đối soát thất bại: ${message}`);
-      await this.mongoLogService.recordSystemEvent('cron_failure', {
+      await this.auditLogService.recordSystemEvent('cron_failure', {
         message,
       });
     } finally {

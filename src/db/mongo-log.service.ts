@@ -37,7 +37,7 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     const uri = process.env.MONGODB_URI?.trim();
     if (!uri) {
-      this.logger.warn('MONGODB_URI chưa cấu hình; log MongoDB đang tắt.');
+      this.logger.warn('MONGODB_URI chưa cấu hình; MongoDB service đang tắt.');
       return;
     }
 
@@ -79,7 +79,7 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
       //     ),
       //   ),
       // );
-      this.logger.log('Đã kết nối MongoDB và bật lưu log.');
+      this.logger.log('Đã kết nối MongoDB.');
     } catch (error) {
       await client.close();
       this.client = undefined;
@@ -94,7 +94,11 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    await this.recordSystemEvent('application_stopped');
+    if (
+      process.env.LOG_STORAGE_PROVIDER?.trim().toLowerCase() !== 'directus'
+    ) {
+      await this.recordSystemEvent('application_stopped');
+    }
     await client.close();
     this.client = undefined;
     this.database = undefined;

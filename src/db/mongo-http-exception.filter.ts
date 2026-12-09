@@ -7,14 +7,14 @@ import {
   Logger,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { MongoLogService } from './mongo-log.service';
+import { AuditLogService } from './audit-log.service';
 
 @Catch()
 @Injectable()
 export class MongoHttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(MongoHttpExceptionFilter.name);
 
-  constructor(private readonly mongoLogService: MongoLogService) {}
+  constructor(private readonly auditLogService: AuditLogService) {}
 
   async catch(exception: unknown, host: ArgumentsHost): Promise<void> {
     const context = host.switchToHttp();
@@ -34,9 +34,10 @@ export class MongoHttpExceptionFilter implements ExceptionFilter {
       statusCode < 500 &&
       (request.path === '/reconciliation/upload' ||
         request.path === '/reconciliation/readfile' ||
+        request.path === '/reconciliation/readfile/validate' ||
         request.path === '/reconciliation/readfile/async');
 
-    await this.mongoLogService.recordSystemEvent(
+    await this.auditLogService.recordSystemEvent(
       isUploadValidationError ? 'upload_validation_error' : 'api_error',
       {
         method: request.method,
