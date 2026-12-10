@@ -4,7 +4,6 @@ import { ReconciliationController } from './reconciliation.controller';
 import { CronJobService } from './cron-job.service';
 import { ReconciliationService } from './reconciliation.service';
 import { ReconciliationJobService } from './reconciliation-job.service';
-import { B2StorageService } from './B2Storage.service';
 
 @Module({
   imports: [DbModule],
@@ -12,7 +11,6 @@ import { B2StorageService } from './B2Storage.service';
   providers: [
     ReconciliationService,
     ReconciliationJobService,
-    B2StorageService,
   ], //CronJobService
 })
 export class ReconciliationModule {}

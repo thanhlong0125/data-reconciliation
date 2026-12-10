@@ -11,13 +11,3 @@ export interface UploadedFileDocument extends Document {
   contentType: string;
   uploadedAt: Date;
 }
-
-export interface NewUploadedFileDocument {
-  name: string;
-  links: string[];
-  status: string;
-  key: string;
-  userKey: string | undefined;
-  size: number;
-  contentType: string;
-}

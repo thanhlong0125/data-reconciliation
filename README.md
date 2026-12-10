@@ -12,16 +12,16 @@ Render provides `PORT`. NestJS serves the frontend from `public/` and handles
 the reconciliation API on the same domain. The scheduled job remains inactive
 until its source API and reconciliation settings are configured.
 
-`GET /reconciliation/codes` returns the available reconciliation codes and
-names used to populate the payment-channel selector.
+`GET /reconciliation/codes` returns Directus item IDs and config names used to
+populate the payment-channel selector. The `code` value is the Directus item ID.
 
 ## Run with Docker Compose
 
-Create a project-root `.env` containing `B2_BUCKET_NAME`, `B2_ENDPOINT`,
-`B2_KEY_ID`, and `B2_APPLICATION_KEY`. The Compose file starts MongoDB and
-overrides `MONGODB_URI` with `mongodb://mongo:27017`; `MONGODB_DATABASE` is read
-from `.env`. MongoDB data persists in the `mongodb_data` volume. The `.env` file
-is passed to the app container at runtime and excluded from the image.
+Create a project-root `.env` and set `MONGODB_DATABASE` if needed. The Compose
+file starts MongoDB and overrides `MONGODB_URI` with
+`mongodb://mongo:27017`; MongoDB data persists in the `mongodb_data` volume.
+The `.env` file is passed to the app container at runtime and excluded from the
+image.
 
 Start the app with `docker compose up --build -d`, then open
 `http://localhost:1111` when `.env` has `PORT=1111`. The `PORT` value controls
@@ -41,94 +41,90 @@ The app writes user actions to `user_logs` and system events to `system_logs`.
 The temporary `userKey` is the request IP (not an authenticated identity).
 Logs expire after 10 days. When `MONGODB_URI` is unset, the app continues
 without MongoDB persistence and writes a startup warning.
-Successful B2 uploads are also recorded in the persistent `uploaded_files`
-collection with `name`, `links`, and `status` fields, plus file metadata.
-`links` contains the B2 object URL; private buckets still require authorization
-to open the URL.
+Legacy entries in the `uploaded_files` collection remain available through
+the list endpoint below; new uploads and B2 downloads are no longer supported.
 
-## Upload input files
-
-`POST /reconciliation/upload` accepts one multipart file per request and uploads
-it to Backblaze B2:
-
-- `file`: an `.xlsx` workbook with exactly one worksheet, up to 70 MB.
-- `type`: `partner` or `afc`.
-
-Set `B2_BUCKET_NAME`, `B2_ENDPOINT`, `B2_KEY_ID`, and `B2_APPLICATION_KEY` in
-`.env` or the process environment. `B2_REGION` is optional when it can be
-derived from a standard Backblaze S3 endpoint. The API response includes the
-B2 object `key` and MongoDB `id`. Download the uploaded workbook with
-`GET /reconciliation/download/:id`; the API streams it from B2. The upload uses
-an in-memory buffer and does not write the input workbook to the local
-`uploads/` directory.
-
-`GET /reconciliation/list-uploaded-files` lists the current user's uploaded
-files. Use `page` (default `1`) and `limit` (default `10`, maximum `100`) query
-parameters for pagination. The response includes `data`, `page`, `limit`,
-`total`, and `totalPages`.
-
-During reconciliation, Excel date/time values are normalized to
-`Asia/Ho_Chi_Minh` (UTC+7) before the date-range filter is applied.
+`GET /reconciliation/list-uploaded-files` lists legacy files for the current
+user. Use `page` (default `1`) and `limit` (default `10`, maximum `100`) query
+parameters for pagination.
 
 ## Reconcile Excel files
 
-`POST /reconciliation/readfile` accepts multipart form data with:
+Each workbook must contain exactly one worksheet. The API reads the first
+worksheet regardless of its name and processes its rows in a streaming pass.
 
-- `partnerFile`: the partner `.xlsx` workbook.
-- `afcFile`: the AFC `.xlsx` workbook.
-- `code`: a configured reconciliation code.
-- `fromDate` and `toDate`: optional inclusive date bounds in `YYYY-MM-DD`
-  format. When either bound is missing or invalid, the API includes all data
-  through the current date in `Asia/Ho_Chi_Minh`.
-
-Each workbook must contain exactly one worksheet named `data` or `sheet1`
-(case-insensitive). The API validates the worksheet and reads its rows in the
-same streaming pass, avoiding a separate full-workbook parse.
-
-Refund handling is configured on the partner reconciliation config with
-`refundHandling: { key: 'Loại GD', active: true, mode: 'REMOVE_ONLY' | 'PAIR' }`.
-`key` is optional and names the partner column containing refund status; when
-omitted, no refund rows are detected. `REMOVE_ONLY`, or `active: false` with a
-configured key, keeps detected refunds in the `Hoàn tiền` sheet and excludes
-them from normal reconciliation. In `PAIR` mode, a refund is kept in that
+Refund handling uses the Directus `refund_mode` object with `key` and `mode`.
+`key` names the partner column containing refund status; without it, refund
+rows are not detected. `mode: 'REMOVE_ONLY'` (or no mode) keeps detected
+refunds in the `Hoàn tiền` sheet and excludes them from normal reconciliation.
+In `PAIR` mode, a refund is kept in that
 sheet and its original transaction is removed from both files only when a
 one-to-one match exists on both sides. If no pair is found, the refund is
 omitted from the sheet and the same-key partner transaction is excluded. AFC
 rows are only excluded when a one-to-one pair is found. Configurations that
-used `partner.refund` must move that column name to
-`partner.refundHandling.key` and include the new `refundHandling` object.
+used `partner.refund` should put that column name in `refund_mode.key` and set
+`refund_mode.mode` to `REMOVE_ONLY` or `PAIR`.
 In `PAIR` mode, `TongHopGiaiTrinh` also reports the count and total value of
 paired refunds as `Thu bù - Hoàn tiền`.
+Detail sheets are only included when they contain transaction rows;
+`TongHopGiaiTrinh` is always included.
 
-First, `POST /reconciliation/readfile/validate` accepts the same multipart
-fields as `/readfile` and validates both workbooks. A successful response
-contains `{ success: true, status: "validated", validationId, message }`.
-Pass the one-time ID as JSON `{ "validationId": "..." }` to either
-`POST /reconciliation/readfile` (waits and returns the workbook) or
-`POST /reconciliation/readfile/async` (returns `202 Accepted` with
-`{ success: true, status: "processing", jobId, message }` and continues
-workbook generation, B2 upload, and MongoDB metadata persistence in the
-background). Poll `GET /reconciliation/readfile/async/:jobId` until the status
-is `completed`; the response then includes a `downloadUrl` that streams the
-workbook from B2. A failed background job returns `status: "failed"` and an
-error message.
-Validation IDs expire after 10 minutes and are held in process memory, so both
-requests and status polling must reach the same server instance. Completed job
-status is retained for 30 minutes. The original synchronous
-`POST /reconciliation/readfile` endpoint remains available.
+The reconciliation UI uses the Directus folder ID configured by
+`DIRECTUS_RECONCILIATION_INPUT_FOLDER_ID`. It lists `.xlsx` files in that folder
+and its direct subfolders; the user selects a folder, then chooses one partner
+workbook and one AFC workbook. The backend streams each asset directly into
+ExcelJS's streaming reader and writes the result workbook to a temporary file,
+then streams the result into the Directus folder configured by
+`DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID` (default
+`0a27042c-0aa4-46eb-adc3-51e37abd2ab7`).
+Temporary files are removed after the output is uploaded or the validation
+expires.
+
+`GET /reconciliation/directus-files` lists selectable input workbooks.
+To inspect a Directus reconciliation item, call
+`GET /reconciliation/directus-config-test/:id`. This read-only
+test endpoint reads the raw item from the `reconciliation` collection. For
+example, use the ID from `/admin/content/reconciliation/01a25e06-8c3e-709a-8d0c-05bc5045d9fe`.
+The code list reads `config` from `reconciliation`; this value is the ID of the
+matching `reconciliation_config` item (for example, `KIOSK_TTT`). Do not use
+the `reconciliation` item's own ID for the config lookup.
+The configuration is read directly from flat fields such as `partner_key`,
+`partner_price`, `partner_time`, `afc_key`, `afc_price`, and `afc_time`;
+required fields are validated before processing.
+
+`POST /reconciliation/readfile/validate` accepts JSON fields `partnerFileId`,
+`afcFileId`, and `code` (the Directus item ID); reconciliation processes all
+rows without filtering by date. A successful response contains
+`{ success: true, status: "validated", validationId, message }`.
+Pass the one-time ID as JSON `{ "validationId": "..." }` to
+`POST /reconciliation/readfile/async` to receive `202 Accepted` with a `jobId`.
+Poll `GET /reconciliation/readfile/async/:jobId`; on completion its response
+includes a `downloadUrl`. The link streams the Directus asset through
+`GET /reconciliation/directus-files/:id/download`. The synchronous
+`POST /reconciliation/readfile` endpoint has been removed; the UI now uses the
+background endpoint only.
+
+The file workflow requires `DIRECTUS_URL` and `DIRECTUS_TOKEN` regardless of
+`LOG_STORAGE_PROVIDER`; the token stays on the backend. Configure
+`DIRECTUS_RECONCILIATION_INPUT_FOLDER_ID` and
+`DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID` if you want to override the defaults.
+The token needs permission to read folders, read files/assets in the input
+folder, read `config` and `status` in `reconciliation`, read mapping fields in
+`reconciliation_config`, and create files in the output folder. The input folder defaults to Directus folder ID
+`83b0dc52-46d7-4c96-8a87-a306b73f274f`. The UI lists files in that folder and
+its direct subfolders. Create both file folders in Directus before using the UI.
+Validation IDs and job status are in process memory;
+requests and status polling must reach the same server instance. Validation
+IDs expire after 10 minutes and completed job status is retained for 30 minutes.
 
 ## Log storage
 
-Set `LOG_STORAGE_PROVIDER=mongo` (default) or `LOG_STORAGE_PROVIDER=directus`
-to select where application action and system-event logs are written. MongoDB
-continues to store reconciliation configuration and uploaded-file metadata in
-either mode.
-
-Directus mode requires `DIRECTUS_URL` and a static `DIRECTUS_TOKEN`. Create a
-`log_action` collection with `log_type`, `user_key`, `action`, `event`,
-`details` (JSON), and `created_at` fields. The backend token needs permission
-to create log items; the generic `DirectusService` read/create/update/delete
-helpers also require the corresponding collection permissions.
+Set `LOG_STORAGE_PROVIDER=mongo` (default) to write application action and
+system-event logs to MongoDB. `LOG_STORAGE_PROVIDER=directus` is accepted but
+Directus `log_action` writes are disabled; the application logs a warning and
+skips those audit events. MongoDB continues to store legacy B2-upload metadata.
+Selectable codes come from the Directus `reconciliation` collection; column
+configuration is read from `reconciliation_config` by item ID.
 
 ## Scheduled reconciliation
 
@@ -140,9 +136,8 @@ the job:
 
 - `RECONCILIATION_SOURCE_URL`: HTTPS GET endpoint returning JSON with
   `partnerFileUrl` and `afcFileUrl`, both HTTPS URLs to `.xlsx` files.
-- `RECONCILIATION_CODE`: one code returned by `GET /reconciliation/codes`.
-- `RECONCILIATION_FROM_DATE` and `RECONCILIATION_TO_DATE`: fixed dates in
-  `YYYY-MM-DD` format.
+- `RECONCILIATION_CODE`: a Directus item ID returned as `code` by
+  `GET /reconciliation/codes` (for example, `KIOSK_TTT`).
 - `RECONCILIATION_OUTPUT_DIR`: output directory; defaults to `output/`.
 
 When `RECONCILIATION_SOURCE_URL` is empty, the scheduled job skips that run.

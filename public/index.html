@@ -313,18 +313,6 @@
       line-height: 1.4;
     }
 
-    .date-range-grid {
-      margin-top: 16px;
-    }
-
-    .date-range-grid .hint {
-      grid-column: 1 / -1;
-    }
-
-    #dateRange[hidden] {
-      display: none;
-    }
-
     .error-box {
       display: none;
       margin-top: 18px;
@@ -543,11 +531,11 @@
       <p class="privacy">AFC / Đối tác</p>
     </header>
 
-    <section class="form-panel" aria-label="Biểu mẫu tải file đối soát">
+    <section class="form-panel" aria-label="Biểu mẫu chọn file đối soát">
       <div class="notice">
         <span class="notice-icon" aria-hidden="true">i</span>
         <div>
-          <strong>API đã được cấu hình.</strong> Biểu mẫu sẽ gửi file đến backend trên cùng tên miền.
+          <strong>Chọn file từ Directus.</strong> File được đọc và kết quả lưu qua backend an toàn.
         </div>
       </div>
 
@@ -557,20 +545,25 @@
       <textarea id="validationLog" class="validation-log" rows="4" readonly
         aria-live="polite">Chưa kiểm tra file.</textarea>
 
-      <form id="reconciliationForm" method="post" enctype="multipart/form-data" novalidate>
+      <form id="reconciliationForm" method="post" novalidate>
+        <div class="field">
+          <label class="field-label" for="inputFolder">Thư mục Directus</label>
+          <select id="inputFolder" required disabled>
+            <option value="">Đang tải danh sách thư mục Directus...</option>
+          </select>
+          <p class="hint">File trong thư mục đã chọn sẽ xuất hiện bên dưới.</p>
+        </div>
+
         <div class="steps">
           <div class="step">
             <div class="step-heading">
               <span class="step-number">1</span>
               <h2 class="step-title">File đối tác</h2>
             </div>
-            <label class="file-label">
-              <span class="sr-only"
-                style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Chọn
-                file Excel đối tác</span>
-              <input id="partnerFile" name="partnerFile" type="file"
-                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-            </label>
+            <label class="field-label" for="partnerFile">File Excel đối tác</label>
+            <select id="partnerFile" name="partnerFileId" required disabled>
+              <option value="">Chọn thư mục trước</option>
+            </select>
           </div>
 
           <div class="step-connector" aria-hidden="true"></div>
@@ -580,46 +573,21 @@
               <span class="step-number">2</span>
               <h2 class="step-title">File AFC</h2>
             </div>
-            <label class="file-label">
-              <span class="sr-only"
-                style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0">Chọn
-                file Excel AFC</span>
-              <input id="afcFile" name="afcFile" type="file"
-                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
-            </label>
+            <label class="field-label" for="afcFile">File Excel AFC</label>
+            <select id="afcFile" name="afcFileId" required disabled>
+              <option value="">Chọn thư mục trước</option>
+            </select>
           </div>
         </div>
 
         <div class="divider"></div>
 
-        <div class="field-grid">
-          <div class="field">
-            <label class="field-label" for="code">Mã đối soát <span class="required" aria-hidden="true">*</span></label>
-            <select id="code" name="code" required>
-              <option value="">Chọn kênh thanh toán</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label class="field-label" for="runMode">Chế độ xử lý</label>
-            <select id="runMode">
-              <option value="async">Chạy nền (readfile/async)</option>
-              <option value="sync">Chờ kết quả (readfile)</option>
-            </select>
-            <p class="hint">Cả hai chế độ đều kiểm tra file trước khi chạy.</p>
-          </div>
-        </div>
-
-        <div class="field-grid date-range-grid" id="dateRange" hidden>
-          <div class="field">
-            <label class="field-label" for="fromDate">Từ ngày</label>
-            <input id="fromDate" name="fromDate" type="date">
-          </div>
-          <div class="field">
-            <label class="field-label" for="toDate">Đến ngày</label>
-            <input id="toDate" name="toDate" type="date">
-          </div>
-          <p class="hint">Chỉ lọc ngày khi nhập đủ cả hai mốc hợp lệ. Nếu bỏ trống hoặc thiếu một mốc, hệ thống lấy toàn bộ dữ liệu đến hôm nay.</p>
+        <div class="field">
+          <label class="field-label" for="code">Mã đối soát <span class="required" aria-hidden="true">*</span></label>
+          <select id="code" name="code" required>
+            <option value="">Chọn kênh thanh toán</option>
+          </select>
+          <p class="hint">Sau khi kiểm tra file, đối soát sẽ chạy nền và thông báo khi file sẵn sàng.</p>
         </div>
 
         <div class="column-header-grid">
@@ -696,8 +664,8 @@
 
         <div class="actions">
           <div class="constraints">
-            Chỉ nhận file <strong>.xlsx</strong><br>
-            Mỗi file tối đa <strong>60 MB</strong>
+            Chỉ hiển thị file <strong>.xlsx</strong><br>
+            Nguồn: folder đối soát trên Directus
           </div>
           <div class="action-buttons">
             <button id="checkButton" class="submit-button check-button" type="button">Kiểm tra file</button>
@@ -711,20 +679,19 @@
   <script>
     (() => {
       const ASYNC_API_URL = '/reconciliation/readfile/async';
-      const SYNC_API_URL = '/reconciliation/readfile';
       const VALIDATE_API_URL = '/reconciliation/readfile/validate';
+      const DIRECTUS_FOLDERS_API_URL = '/reconciliation/directus-folders';
+      const DIRECTUS_FILES_API_URL = '/reconciliation/directus-files';
       const form = document.getElementById('reconciliationForm');
       const code = document.getElementById('code');
-      const runMode = document.getElementById('runMode');
       const errorBox = document.getElementById('errorBox');
       const statusBox = document.getElementById('statusBox');
       const validationLog = document.getElementById('validationLog');
       const checkButton = document.getElementById('checkButton');
       const submitButton = document.getElementById('submitButton');
+      const inputFolder = document.getElementById('inputFolder');
       const partnerFile = document.getElementById('partnerFile');
       const afcFile = document.getElementById('afcFile');
-      const fromDate = document.getElementById('fromDate');
-      const toDate = document.getElementById('toDate');
       const columnInputs = {
         partnerKey: document.getElementById('partnerKey'),
         partnerPrice: document.getElementById('partnerPrice'),
@@ -738,7 +705,6 @@
       let selectedConfigLoaded = false;
       let validationId = null;
       let validationRevision = 0;
-      const MAX_SIZE = 60 * 1024 * 1024;
 
       function showError(message) {
         errorBox.textContent = message;
@@ -766,6 +732,18 @@
         statusBox.classList.remove('visible');
       }
 
+      function invalidateValidation() {
+        validationRevision++;
+        if (validationId) {
+          validationId = null;
+          clearStatus();
+          writeValidationLog(
+            'Dữ liệu đã thay đổi sau khi kiểm tra. Vui lòng kiểm tra lại trước khi chạy.',
+            'error',
+          );
+        }
+      }
+
       function writeValidationLog(message, state) {
         validationLog.value = message;
         validationLog.classList.remove('error', 'success');
@@ -786,7 +764,7 @@
             !Array.isArray(codes) ||
             codes.some((item) =>
               !item ||
-              !Number.isInteger(item.code) ||
+              typeof item.code !== 'string' ||
               typeof item.name !== 'string'
             )
           ) {
@@ -807,7 +785,164 @@
         }
       }
 
+      async function loadDirectusFolders() {
+        inputFolder.disabled = true;
+        partnerFile.disabled = true;
+        afcFile.disabled = true;
+        try {
+          const response = await fetch(DIRECTUS_FOLDERS_API_URL);
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
+          const folders = await response.json();
+          if (
+            !Array.isArray(folders) ||
+            folders.some(
+              (folder) =>
+                !folder ||
+                typeof folder.id !== 'string' ||
+                typeof folder.name !== 'string',
+            )
+          ) {
+            throw new Error('Directus trả về danh sách thư mục không hợp lệ.');
+          }
+
+          inputFolder.replaceChildren();
+          const folderPlaceholder = document.createElement('option');
+          folderPlaceholder.value = '';
+          folderPlaceholder.textContent = 'Chọn thư mục trong Đối soát';
+          inputFolder.appendChild(folderPlaceholder);
+          folders.forEach((folder, index) => {
+            const option = document.createElement('option');
+            option.value = folder.id;
+            option.textContent = index === 0
+              ? `${folder.name} (file trực tiếp)`
+              : folder.name;
+            inputFolder.appendChild(option);
+          });
+          inputFolder.value = folders[0]?.id || '';
+          inputFolder.disabled = folders.length === 0;
+
+          [partnerFile, afcFile].forEach((select) => {
+            select.replaceChildren();
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = 'Chọn thư mục trước';
+            select.appendChild(placeholder);
+            select.disabled = true;
+          });
+
+          if (folders.length === 0) {
+            writeValidationLog(
+              'Không tìm thấy thư mục Directus đã cấu hình.',
+              'error',
+            );
+          } else {
+            void loadDirectusFiles(folders[0].id);
+          }
+        } catch (error) {
+          console.error('Failed to load Directus folders:', error);
+          inputFolder.disabled = true;
+          showError(
+            error.message ||
+              'Không thể tải danh sách thư mục từ Directus. Vui lòng thử tải lại trang.',
+          );
+          writeValidationLog(
+            `Không tải được thư mục Directus:\n${error.message || 'Lỗi không xác định.'}`,
+            'error',
+          );
+        }
+      }
+
+      async function loadDirectusFiles(folderId) {
+        partnerFile.disabled = true;
+        afcFile.disabled = true;
+        try {
+          const response = await fetch(
+            `${DIRECTUS_FILES_API_URL}?folderId=${encodeURIComponent(folderId)}`,
+          );
+          if (inputFolder.value !== folderId) return;
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
+          const files = await response.json();
+          if (inputFolder.value !== folderId) return;
+          if (
+            !Array.isArray(files) ||
+            files.some(
+              (file) =>
+                !file ||
+                typeof file.id !== 'string' ||
+                typeof file.name !== 'string',
+            )
+          ) {
+            throw new Error('Directus trả về danh sách file không hợp lệ.');
+          }
+
+          [partnerFile, afcFile].forEach((select, index) => {
+            select.replaceChildren();
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = index === 0
+              ? 'Chọn file đối tác'
+              : 'Chọn file AFC';
+            select.appendChild(placeholder);
+
+            files.forEach((file) => {
+              const option = document.createElement('option');
+              option.value = file.id;
+              const size = Number(file.size);
+              option.textContent = Number.isFinite(size) && size > 0
+                ? `${file.name} (${(size / (1024 * 1024)).toFixed(1)} MB)`
+                : file.name;
+              select.appendChild(option);
+            });
+            select.disabled = files.length === 0;
+          });
+
+          if (files.length === 0) {
+            writeValidationLog(
+              'Không tìm thấy file .xlsx trong thư mục đã chọn trên Directus.',
+              'error',
+            );
+          }
+        } catch (error) {
+          if (inputFolder.value !== folderId) return;
+          console.error('Failed to load Directus files:', error);
+          partnerFile.disabled = true;
+          afcFile.disabled = true;
+          showError(
+            error.message ||
+              'Không thể tải danh sách file từ Directus. Vui lòng thử tải lại trang.',
+          );
+          writeValidationLog(
+            `Không tải được file Directus:\n${error.message || 'Lỗi không xác định.'}`,
+            'error',
+          );
+        }
+      }
+
       void loadCodes();
+      void loadDirectusFolders();
+
+      inputFolder.addEventListener('change', () => {
+        clearError();
+        [partnerFile, afcFile].forEach((select) => {
+          clearFieldError(select);
+          select.replaceChildren();
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = inputFolder.value
+            ? 'Đang tải danh sách file...'
+            : 'Chọn thư mục trước';
+          select.appendChild(placeholder);
+          select.disabled = true;
+        });
+        invalidateValidation();
+        if (inputFolder.value) {
+          void loadDirectusFiles(inputFolder.value);
+        }
+      });
 
       code.addEventListener('change', async () => {
         clearError();
@@ -846,7 +981,7 @@
           columnInputs.partnerPrice.value = config.partner.price;
           columnInputs.partnerTime.value = config.partner.time;
           columnInputs.partnerRefund.value =
-            config.partner.refundHandling?.key || '';
+            config.partner.refundKey || '';
           columnInputs.partnerIgnore.value =
             typeof config.partner.ignore === 'string'
               ? config.partner.ignore
@@ -877,23 +1012,6 @@
           submitButton.disabled = false;
         }
       });
-
-      function validateFile(input, label) {
-        if (!input.files || input.files.length !== 1) {
-          return `Vui lòng chọn ${label}.`;
-        }
-
-        const file = input.files[0];
-        if (!/\.xlsx$/i.test(file.name)) {
-          return `${label} phải có định dạng .xlsx.`;
-        }
-
-        if (file.size > MAX_SIZE) {
-          return `${label} vượt quá giới hạn ${MAX_SIZE / (1024 * 1024)} MB.`;
-        }
-
-        return '';
-      }
 
       function getErrorElement(input) {
         const container = input.type === 'file' ? input.parentElement : input.parentElement;
@@ -927,22 +1045,12 @@
         partnerFile,
         afcFile,
         code,
-        fromDate,
-        toDate,
       ];
 
       allValidatedInputs.forEach((input) => {
-        input.addEventListener(input.type === 'file' || input.tagName === 'SELECT' || input.type === 'date' ? 'change' : 'input', () => {
+        input.addEventListener('change', () => {
           clearFieldError(input);
-          validationRevision++;
-          if (validationId) {
-            validationId = null;
-            clearStatus();
-            writeValidationLog(
-              'Dữ liệu đã thay đổi sau khi kiểm tra. Vui lòng kiểm tra lại trước khi chạy.',
-              'error',
-            );
-          }
+          invalidateValidation();
         });
       });
 
@@ -996,7 +1104,7 @@
             throw new Error('API trả về trạng thái đối soát không hợp lệ.');
           }
 
-          showStatus(job.message || 'Đang xử lý và upload file lên B2...');
+          showStatus(job.message || 'Đang xử lý và upload file lên Directus...');
         }
 
         throw new Error(
@@ -1016,12 +1124,19 @@
           if (!firstInvalidInput) firstInvalidInput = input;
         };
 
-        validate(partnerFile, validateFile(partnerFile, 'file đối tác'));
-        validate(afcFile, validateFile(afcFile, 'file AFC'));
-        validate(code, code.value ? '' : 'Vui lòng chọn mã đối soát.');
-        if (fromDate.value && toDate.value && fromDate.value > toDate.value) {
-          validate(toDate, 'Đến ngày phải lớn hơn hoặc bằng từ ngày.');
+        validate(
+          partnerFile,
+          partnerFile.value ? '' : 'Vui lòng chọn file đối tác.',
+        );
+        validate(afcFile, afcFile.value ? '' : 'Vui lòng chọn file AFC.');
+        if (
+          partnerFile.value &&
+          afcFile.value &&
+          partnerFile.value === afcFile.value
+        ) {
+          validate(afcFile, 'File đối tác và file AFC phải khác nhau.');
         }
+        validate(code, code.value ? '' : 'Vui lòng chọn mã đối soát.');
 
         if (code.value && !selectedConfigLoaded) {
           validate(code, 'Vui lòng chờ cấu hình kênh được tải.');
@@ -1061,7 +1176,11 @@
         }
 
         const requestRevision = validationRevision;
-        const formData = new FormData(form);
+        const validationRequest = {
+          partnerFileId: partnerFile.value,
+          afcFileId: afcFile.value,
+          code: code.value,
+        };
         checkButton.disabled = true;
         submitButton.disabled = true;
         checkButton.textContent = 'Đang kiểm tra...';
@@ -1069,7 +1188,8 @@
         try {
           const response = await fetch(VALIDATE_API_URL, {
             method: 'POST',
-            body: formData,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(validationRequest),
           });
           if (!response.ok) {
             throw new Error(await getErrorMessage(response));
@@ -1127,50 +1247,27 @@
         submitButton.textContent = 'Đang bắt đầu đối soát...';
 
         try {
-          const isAsync = runMode.value === 'async';
-          const response = await fetch(
-            isAsync ? ASYNC_API_URL : SYNC_API_URL,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ validationId: currentValidationId }),
-            },
-          );
+          const response = await fetch(ASYNC_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ validationId: currentValidationId }),
+          });
           if (!response.ok) {
             throw new Error(await getErrorMessage(response));
           }
 
-          if (isAsync) {
-            const result = await response.json();
-            if (
-              result.success !== true ||
-              result.status !== 'processing' ||
-              typeof result.message !== 'string' ||
-              typeof result.jobId !== 'string'
-            ) {
-              throw new Error('API không xác nhận đã nhận yêu cầu xử lý.');
-            }
-            showStatus(result.message);
-            submitButton.textContent = 'Đang xử lý...';
-            await waitForAsyncReconciliation(result.jobId);
-          } else {
-            const contentType = response.headers.get('content-type') || '';
-            if (!contentType.includes('spreadsheetml')) {
-              throw new Error(await getErrorMessage(response));
-            }
-
-            const workbook = await response.blob();
-            const downloadUrl = URL.createObjectURL(workbook);
-            const downloadLink = document.createElement('a');
-            downloadLink.href = downloadUrl;
-            downloadLink.download = 'ket-qua-doi-soat.xlsx';
-            document.body.appendChild(downloadLink);
-            downloadLink.click();
-            downloadLink.remove();
-            window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
-            writeValidationLog('Đối soát hoàn tất, đã tải workbook.', 'success');
-            showStatus('Đối soát hoàn tất và file đã được tải xuống.');
+          const result = await response.json();
+          if (
+            result.success !== true ||
+            result.status !== 'processing' ||
+            typeof result.message !== 'string' ||
+            typeof result.jobId !== 'string'
+          ) {
+            throw new Error('API không xác nhận đã nhận yêu cầu xử lý.');
           }
+          showStatus(result.message);
+          submitButton.textContent = 'Đang xử lý...';
+          await waitForAsyncReconciliation(result.jobId);
         } catch (error) {
           console.error('Reconciliation failed:', error);
           showError(error.message || 'Có lỗi xảy ra khi xử lý đối soát.');

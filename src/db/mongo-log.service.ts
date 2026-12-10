@@ -1,27 +1,20 @@
 import {
-  BadRequestException,
   InternalServerErrorException,
   Injectable,
   Logger,
-  NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { MongoClient, ObjectId } from 'mongodb';
+import { MongoClient } from 'mongodb';
 import type { Db, Document } from 'mongodb';
 import { createPaginatedResult } from '../common/pagination';
 import type {
   PaginatedResult,
   PaginationOptions,
 } from '../common/pagination';
-import type { ReconciliationConfigDocument } from './models/reconciliation-config.model';
 import type { SystemLogDocument } from './models/system-log.model';
 import type { UserLogDocument } from './models/user-log.model';
-import type {
-  NewUploadedFileDocument,
-  UploadedFileDocument,
-} from './models/uploaded-file.model';
-import { RECONCILIATION_CONFIG_SEED } from './seeds/reconciliation-config.seed';
+import type { UploadedFileDocument } from './models/uploaded-file.model';
 
 type LogDetails = Document;
 type LogDocument = UserLogDocument | SystemLogDocument;
@@ -62,23 +55,7 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
             { createdAt: 1 },
             { expireAfterSeconds: LOG_RETENTION_SECONDS },
           ),
-        database
-          .collection<ReconciliationConfigDocument>('reconciliation_configs')
-          .createIndex({ code: 1 }, { unique: true }),
       ]);
-      // const reconciliationConfigs =
-      //   database.collection<ReconciliationConfigDocument>(
-      //     'reconciliation_configs',
-      //   );
-      // await Promise.all(
-      //   RECONCILIATION_CONFIG_SEED.map((config) =>
-      //     reconciliationConfigs.updateOne(
-      //       { code: config.code },
-      //       { $setOnInsert: config },
-      //       { upsert: true },
-      //     ),
-      //   ),
-      // );
       this.logger.log('Đã kết nối MongoDB.');
     } catch (error) {
       await client.close();
@@ -129,33 +106,6 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
     return createPaginatedResult(files, total, pagination);
   }
 
-  async getReconciliationConfigs(): Promise<
-    Array<Pick<ReconciliationConfigDocument, 'code' | 'name'>>
-  > {
-    const collection = this.getReconciliationConfigCollection();
-    const configs = await collection
-      .find({ active: true }, { projection: { _id: 0, code: 1, name: 1 } })
-      .sort({ code: 1 })
-      .toArray();
-    return configs.map(({ code, name }) => ({ code, name }));
-  }
-
-  async getReconciliationConfig(
-    code: number,
-  ): Promise<ReconciliationConfigDocument> {
-    const config = await this.getReconciliationConfigCollection().findOne(
-      { code },
-      { projection: { _id: 0 } },
-    );
-    if (!config) {
-      throw new NotFoundException(
-        `Không tìm thấy cấu hình đối soát cho mã ${code}.`,
-      );
-    }
-
-    return config;
-  }
-
   async recordUserAction(
     userKey: string | undefined,
     action: string,
@@ -180,61 +130,6 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async recordUploadedFile(record: NewUploadedFileDocument): Promise<string> {
-    if (!this.database) {
-      throw new Error(
-        'MongoDB chưa kết nối; không thể lưu thông tin file đã upload.',
-      );
-    }
-
-    const uploadedFile: UploadedFileDocument = {
-      ...record,
-      userKey: record.userKey || 'unknown',
-      uploadedAt: new Date(),
-    };
-    const result = await this.database
-      .collection<UploadedFileDocument>('uploaded_files')
-      .insertOne(uploadedFile);
-    return result.insertedId.toString();
-  }
-
-  async getUploadedFile(id: string): Promise<{
-    key: string;
-    originalName: string;
-    mimeType: string;
-  }> {
-    if (!ObjectId.isValid(id)) {
-      throw new BadRequestException('ID file không hợp lệ.');
-    }
-    if (!this.database) {
-      throw new InternalServerErrorException(
-        'MongoDB chưa kết nối; không thể tìm file.',
-      );
-    }
-
-    const file = await this.database
-      .collection<UploadedFileDocument>('uploaded_files')
-      .findOne({ _id: new ObjectId(id) });
-    if (!file) {
-      throw new NotFoundException('Không tìm thấy file đã upload.');
-    }
-    if (
-      typeof file.key !== 'string' ||
-      typeof file.name !== 'string' ||
-      typeof file.contentType !== 'string'
-    ) {
-      throw new InternalServerErrorException(
-        'Thông tin file lưu trong MongoDB không hợp lệ.',
-      );
-    }
-
-    return {
-      key: file.key,
-      originalName: file.name,
-      mimeType: file.contentType,
-    };
-  }
-
   private async insertLog(
     collectionName: 'user_logs' | 'system_logs',
     log: LogDocument,
@@ -252,17 +147,5 @@ export class MongoLogService implements OnModuleInit, OnModuleDestroy {
         error instanceof Error ? error.message : 'Lỗi không xác định.';
       this.logger.error(`Không ghi được ${collectionName}: ${message}`);
     }
-  }
-
-  private getReconciliationConfigCollection() {
-    if (!this.database) {
-      throw new InternalServerErrorException(
-        'MongoDB chưa kết nối; không thể lấy cấu hình đối soát.',
-      );
-    }
-
-    return this.database.collection<ReconciliationConfigDocument>(
-      'reconciliation_configs',
-    );
   }
 }

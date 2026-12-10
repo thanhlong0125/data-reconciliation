@@ -1,6 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DirectusService } from './directus.service';
 import { MongoLogService } from './mongo-log.service';
 
 type LogProvider = 'mongo' | 'directus';
@@ -13,7 +12,6 @@ export class AuditLogService {
   constructor(
     config: ConfigService,
     private readonly mongoLogService: MongoLogService,
-    private readonly directusService: DirectusService,
   ) {
     const configuredProvider =
       config.get<string>('LOG_STORAGE_PROVIDER')?.trim().toLowerCase() ||
@@ -25,6 +23,9 @@ export class AuditLogService {
     }
     this.provider = configuredProvider;
     if (this.provider === 'directus') {
+      this.logger.warn(
+        'Ghi audit log lên Directus đã tắt; các audit log sẽ được bỏ qua.',
+      );
       const directusUrl = config.get<string>('DIRECTUS_URL')?.trim();
       const directusToken = config.get<string>('DIRECTUS_TOKEN')?.trim();
       if (!directusUrl || !directusToken) {
@@ -50,37 +51,19 @@ export class AuditLogService {
     action: string,
     details: Record<string, unknown>,
   ): Promise<void> {
-    if (this.provider === 'mongo') {
-      await this.mongoLogService.recordUserAction(userKey, action, details);
+    if (this.provider === 'directus') {
       return;
     }
-
-    try {
-      await this.directusService.recordUserAction(userKey, action, details);
-    } catch (error) {
-      this.logDirectusFailure('user action', error);
-    }
+    await this.mongoLogService.recordUserAction(userKey, action, details);
   }
 
   async recordSystemEvent(
     event: string,
     details: Record<string, unknown> = {},
   ): Promise<void> {
-    if (this.provider === 'mongo') {
-      await this.mongoLogService.recordSystemEvent(event, details);
+    if (this.provider === 'directus') {
       return;
     }
-
-    try {
-      await this.directusService.recordSystemEvent(event, details);
-    } catch (error) {
-      this.logDirectusFailure(`system event "${event}"`, error);
-    }
-  }
-
-  private logDirectusFailure(operation: string, error: unknown): void {
-    const message =
-      error instanceof Error ? error.message : 'Lỗi không xác định.';
-    this.logger.error(`Không ghi được ${operation} lên Directus: ${message}`);
+    await this.mongoLogService.recordSystemEvent(event, details);
   }
 }

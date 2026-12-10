@@ -2,11 +2,14 @@ import {
   BadGatewayException,
   Injectable,
   Logger,
-  OnModuleDestroy,
+  NotFoundException,
   OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import { randomUUID } from 'node:crypto';
 
 interface DirectusResponse<T> {
   data: T;
@@ -17,11 +20,350 @@ interface DirectusErrorResponse {
   error?: string;
 }
 
+export interface DirectusFolder {
+  id: string;
+  name: string;
+  parent?: string | null;
+}
+
+interface DirectusFileRecord {
+  id: string;
+  filename_download: string;
+  title?: string | null;
+  type?: string | null;
+  filesize?: number | string;
+  uploaded_on?: string | null;
+  folder: string | null;
+}
+
+export interface DirectusExcelFile {
+  id: string;
+  name: string;
+  size: number;
+  uploadedAt: string | null;
+}
+
+export interface DirectusStoredFile {
+  id: string;
+  name: string;
+}
+
 @Injectable()
-export class DirectusService implements OnModuleInit, OnModuleDestroy {
+export class DirectusService implements OnModuleInit {
   private readonly logger = new Logger(DirectusService.name);
 
   constructor(private readonly config: ConfigService) {}
+
+  async listReconciliationItems(): Promise<Array<Record<string, unknown>>> {
+    const items = await this.readItems<Record<string, unknown>>('reconciliation', {
+      fields: 'config,status',
+      limit: 500,
+      sort: 'config',
+    });
+    return items.filter(
+      (item) =>
+        (typeof item.status !== 'string' || item.status === 'published'),
+    );
+  }
+
+  async getReconciliationConfigById(
+    id: string,
+  ): Promise<Record<string, unknown>> {
+    const search = new URLSearchParams({
+      fields: [
+        'id',
+        'status',
+        'partner_key',
+        'partner_time',
+        'partner_price',
+        'partner_cut_key',
+        'partner_add_key',
+        'afc_time',
+        'afc_key',
+        'afc_price',
+        'afc_cut_key',
+        'afc_add_key',
+        'refund_mode',
+      ].join(','),
+    });
+    const item = await this.request<Record<string, unknown>>(
+      'GET',
+      `/items/${this.encodeCollection(this.getReconciliationConfigCollection())}/${encodeURIComponent(id)}?${search.toString()}`,
+    );
+    if (!item) {
+      throw new NotFoundException(
+        `Không tìm thấy cấu hình Directus có ID "${id}".`,
+      );
+    }
+    if (typeof item.status === 'string' && item.status !== 'published') {
+      throw new NotFoundException(
+        `Cấu hình Directus "${id}" chưa được publish hoặc đã bị tắt.`,
+      );
+    }
+    return item;
+  }
+
+  private async listExcelFilesInFolder(
+    folderId: string,
+  ): Promise<DirectusExcelFile[]> {
+    const search = new URLSearchParams({
+      fields: 'id,filename_download,title,type,filesize,uploaded_on,folder',
+      limit: '500',
+      sort: '-uploaded_on',
+      'filter[folder][_eq]': folderId,
+    });
+    const files = await this.request<DirectusFileRecord[]>(
+      'GET',
+      `/files?${search.toString()}`,
+    );
+    if (!Array.isArray(files)) {
+      throw new BadGatewayException(
+        'Directus không trả về danh sách file hợp lệ.',
+      );
+    }
+
+    return files
+      .filter(
+        (file) =>
+          typeof file.id === 'string' &&
+          typeof file.filename_download === 'string' &&
+          file.filename_download.toLowerCase().endsWith('.xlsx'),
+      )
+      .map((file) => ({
+        id: file.id,
+        name: file.title?.trim() || file.filename_download,
+        size: Number(file.filesize) || 0,
+        uploadedAt: file.uploaded_on ?? null,
+      }));
+  }
+
+  async listReconciliationInputFolders(): Promise<DirectusFolder[]> {
+    const rootId =
+      this.config
+        .get<string>('DIRECTUS_RECONCILIATION_INPUT_FOLDER_ID')
+        ?.trim() || ''
+    const rootFields = new URLSearchParams({ fields: 'id,name,parent' });
+    const rootFolder = await this.request<DirectusFolder>(
+      'GET',
+      `/folders/${encodeURIComponent(rootId)}?${rootFields.toString()}`,
+    );
+    if (!rootFolder || rootFolder.id !== rootId) {
+      throw new NotFoundException(
+        `Không tìm thấy thư mục Directus có ID "${rootId}".`,
+      );
+    }
+    const search = new URLSearchParams({
+      'filter[parent][_eq]': rootId,
+      fields: 'id,name,parent',
+      limit: '500',
+      sort: 'name',
+    });
+    const childFolders = await this.request<DirectusFolder[]>(
+      'GET',
+      `/folders?${search.toString()}`,
+    );
+    if (!Array.isArray(childFolders)) {
+      throw new BadGatewayException(
+        'Directus không trả về danh sách thư mục hợp lệ.',
+      );
+    }
+    return [rootFolder, ...childFolders];
+  }
+
+  async listReconciliationInputFiles(
+    folderId: string,
+  ): Promise<DirectusExcelFile[]> {
+    const folders = await this.listReconciliationInputFolders();
+    if (!folders.some((folder) => folder.id === folderId)) {
+      throw new NotFoundException(
+        'Thư mục được chọn không nằm trong thư mục Đối soát.',
+      );
+    }
+    return this.listExcelFilesInFolder(folderId);
+  }
+
+  async openReconciliationInputFile(
+    fileId: string,
+    allowedFolderIds: string[],
+  ): Promise<{ id: string; name: string; body: Readable }> {
+    const search = new URLSearchParams({
+      fields: 'id,filename_download,title,type,folder',
+    });
+    const file = await this.request<DirectusFileRecord>(
+      'GET',
+      `/files/${encodeURIComponent(fileId)}?${search.toString()}`,
+    );
+    if (!file || !file.folder || !allowedFolderIds.includes(file.folder)) {
+      throw new NotFoundException(
+        'Không tìm thấy file trong thư mục đối soát của Directus.',
+      );
+    }
+    if (
+      typeof file.filename_download !== 'string' ||
+      !file.filename_download.toLowerCase().endsWith('.xlsx')
+    ) {
+      throw new BadGatewayException(
+        'File được chọn trong Directus không có định dạng .xlsx.',
+      );
+    }
+
+    const response = await this.fetchDirectusAsset(fileId);
+    if (!response.body) {
+      throw new BadGatewayException('Directus trả về file rỗng.');
+    }
+    return {
+      id: file.id,
+      name: file.filename_download,
+      body: this.toNodeReadable(response.body),
+    };
+  }
+
+  uploadReconciliationOutputFileFromPath(
+    filePath: string,
+    fileName: string,
+  ): Promise<DirectusStoredFile> {
+    return this.uploadExcelFileFromPath(
+      filePath,
+      fileName,
+      this.getReconciliationOutputFolderId(),
+    );
+  }
+
+  openReconciliationOutputFile(fileId: string): Promise<{
+    body: Readable;
+    name: string;
+    contentType: string;
+  }> {
+    return this.openFile(fileId, this.getReconciliationOutputFolderId());
+  }
+
+  async openFile(
+    fileId: string,
+    expectedFolderId?: string,
+  ): Promise<{
+    body: Readable;
+    name: string;
+    contentType: string;
+  }> {
+    const search = new URLSearchParams({
+      fields: 'id,filename_download,title,type,folder',
+    });
+    const file = await this.request<DirectusFileRecord>(
+      'GET',
+      `/files/${encodeURIComponent(fileId)}?${search.toString()}`,
+    );
+    if (!file || typeof file.filename_download !== 'string') {
+      throw new NotFoundException('Không tìm thấy file trong Directus.');
+    }
+    if (expectedFolderId && file.folder !== expectedFolderId) {
+      throw new NotFoundException(
+        'Không tìm thấy file kết quả trong thư mục Directus.',
+      );
+    }
+    const response = await this.fetchDirectusAsset(fileId);
+    if (!response.body) {
+      throw new BadGatewayException('Directus trả về file rỗng.');
+    }
+    return {
+      body: this.toNodeReadable(response.body),
+      name: file.filename_download,
+      contentType:
+        file.type ||
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    };
+  }
+
+  async uploadExcelFileFromPath(
+    filePath: string,
+    fileName: string,
+    folderId: string,
+  ): Promise<DirectusStoredFile> {
+    const baseUrl = this.config.get<string>('DIRECTUS_URL')?.trim();
+    const token = this.config.get<string>('DIRECTUS_TOKEN')?.trim();
+    if (!baseUrl || !token) {
+      throw new ServiceUnavailableException(
+        'Directus chưa được cấu hình. Cần DIRECTUS_URL và DIRECTUS_TOKEN.',
+      );
+    }
+
+    const boundary = `----reconciliation-${randomUUID()}`;
+    const safeFileName = fileName.replace(/["\r\n]/g, '_');
+    const body = Readable.from(
+      (async function* () {
+        yield Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="folder"\r\n\r\n${folderId}\r\n`,
+        );
+        yield Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeFileName}"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n`,
+        );
+        for await (const chunk of createReadStream(filePath)) {
+          yield chunk;
+        }
+        yield Buffer.from(`\r\n--${boundary}--\r\n`);
+      })(),
+    );
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(`${baseUrl.replace(/\/+$/, '')}/files`);
+    } catch {
+      throw new ServiceUnavailableException('DIRECTUS_URL không hợp lệ.');
+    }
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+      throw new ServiceUnavailableException(
+        'DIRECTUS_URL phải sử dụng HTTP hoặc HTTPS.',
+      );
+    }
+
+    const requestInit: RequestInit & { duplex: 'half' } = {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+        'Content-Type': `multipart/form-data; boundary=${boundary}`,
+      },
+      body: Readable.toWeb(body)  as unknown as BodyInit,
+      duplex: 'half',
+      signal: AbortSignal.timeout(10 * 60 * 1000),
+      redirect: 'error',
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(endpoint, requestInit);
+    } catch (error) {
+      throw new BadGatewayException(
+        `Không upload được workbook lên Directus: ${
+          error instanceof Error ? error.message : 'Lỗi mạng không xác định.'
+        }`,
+      );
+    }
+
+    if (!response.ok) {
+      throw new BadGatewayException(
+        `Directus từ chối upload file (HTTP ${response.status}): ${await this.readResponseError(response)}`,
+      );
+    }
+
+    let result: unknown;
+    try {
+      result = await response.json();
+    } catch {
+      throw new BadGatewayException(
+        'Directus trả về response upload file không hợp lệ.',
+      );
+    }
+    const data =
+      result && typeof result === 'object' && 'data' in result
+        ? (result as DirectusResponse<DirectusFileRecord>).data
+        : undefined;
+    if (!data || typeof data.id !== 'string') {
+      throw new BadGatewayException(
+        'Directus không trả về ID file vừa upload.',
+      );
+    }
+    return { id: data.id, name: data.title?.trim() || data.filename_download };
+  }
 
   async onModuleInit(): Promise<void> {
     if (
@@ -86,27 +428,6 @@ export class DirectusService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(`Đã kết nối Directus tại ${healthUrl.origin}.`);
   }
 
-  async onModuleDestroy(): Promise<void> {
-    if (
-      this.config
-        .get<string>('LOG_STORAGE_PROVIDER')
-        ?.trim()
-        .toLowerCase() !== 'directus'
-    ) {
-      return;
-    }
-
-    try {
-      await this.recordSystemEvent('application_stopped');
-    } catch (error) {
-      this.logger.error(
-        `Không ghi được log tắt ứng dụng lên Directus: ${
-          error instanceof Error ? error.message : 'Lỗi không xác định.'
-        }`,
-      );
-    }
-  }
-
   async readItems<T>(
     collection: string,
     query: Record<string, string | number | boolean> = {},
@@ -168,29 +489,91 @@ export class DirectusService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  async recordUserAction(
-    userKey: string | undefined,
-    action: string,
-    details: Record<string, unknown>,
-  ): Promise<void> {
-    await this.createItem('log_action', {
-      log_type: 'user_action',
-      user_key: userKey || 'unknown',
-      action,
-      details,
-    });
+  private async fetchDirectusAsset(fileId: string): Promise<Response> {
+    const baseUrl = this.config.get<string>('DIRECTUS_URL')?.trim();
+    const token = this.config.get<string>('DIRECTUS_TOKEN')?.trim();
+    if (!baseUrl || !token) {
+      throw new ServiceUnavailableException(
+        'Directus chưa được cấu hình. Cần DIRECTUS_URL và DIRECTUS_TOKEN.',
+      );
+    }
+
+    let endpoint: URL;
+    try {
+      endpoint = new URL(
+        `${baseUrl.replace(/\/+$/, '')}/assets/${encodeURIComponent(fileId)}`,
+      );
+    } catch {
+      throw new ServiceUnavailableException('DIRECTUS_URL không hợp lệ.');
+    }
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+      throw new ServiceUnavailableException(
+        'DIRECTUS_URL phải sử dụng HTTP hoặc HTTPS.',
+      );
+    }
+
+    try {
+      const response = await fetch(endpoint, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/octet-stream',
+        },
+        signal: AbortSignal.timeout(10 * 60 * 1000),
+        redirect: 'error',
+      });
+      if (!response.ok) {
+        throw new BadGatewayException(
+          `Directus không thể tải file (HTTP ${response.status}): ${await this.readResponseError(response)}`,
+        );
+      }
+      return response;
+    } catch (error) {
+      if (error instanceof BadGatewayException) {
+        throw error;
+      }
+      throw new BadGatewayException(
+        `Không tải được file từ Directus: ${
+          error instanceof Error ? error.message : 'Lỗi mạng không xác định.'
+        }`,
+      );
+    }
   }
 
-  async recordSystemEvent(
-    event: string,
-    details: Record<string, unknown> = {},
-  ): Promise<void> {
-    await this.createItem('log_action', {
-      log_type: 'system_event',
-      event,
-      details,
-      created_at: new Date().toISOString(),
-    });
+  private toNodeReadable(body: ReadableStream<Uint8Array>): Readable {
+    return Readable.from(
+      (async function* () {
+        const reader = body.getReader();
+        try {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) {
+              return;
+            }
+            yield chunk.value;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      })(),
+    );
+  }
+
+  private async readResponseError(response: Response): Promise<string> {
+    const responseText = await response.text();
+    try {
+      const errorBody = JSON.parse(responseText) as DirectusErrorResponse;
+      return (
+        errorBody.errors
+          ?.map((entry) => entry.message)
+          .filter(Boolean)
+          .join('; ') ||
+        errorBody.error ||
+        responseText ||
+        response.statusText
+      );
+    } catch {
+      return responseText || response.statusText;
+    }
   }
 
   private async request<T>(
@@ -294,5 +677,21 @@ export class DirectusService implements OnModuleInit, OnModuleDestroy {
       );
     }
     return encodeURIComponent(normalized);
+  }
+
+  private getReconciliationConfigCollection(): string {
+    return (
+      this.config
+        .get<string>('DIRECTUS_RECONCILIATION_CONFIG_COLLECTION')
+        ?.trim() || 'reconciliation_config'
+    );
+  }
+
+  private getReconciliationOutputFolderId(): string {
+    return (
+      this.config
+        .get<string>('DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID')
+        ?.trim() || ''
+    );
   }
 }

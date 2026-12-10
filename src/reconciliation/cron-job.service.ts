@@ -70,23 +70,14 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
 
     this.isRunning = true;
     try {
-      const code = Number(process.env.RECONCILIATION_CODE);
-      const fromDate = process.env.RECONCILIATION_FROM_DATE?.trim() ?? '';
-      const toDate = process.env.RECONCILIATION_TO_DATE?.trim() ?? '';
-      if (
-        !Number.isInteger(code) ||
-        !this.isValidDate(fromDate) ||
-        !this.isValidDate(toDate) ||
-        fromDate > toDate
-      ) {
-        throw new Error(
-          'Cấu hình RECONCILIATION_CODE, RECONCILIATION_FROM_DATE hoặc RECONCILIATION_TO_DATE không hợp lệ.',
-        );
+      const code = process.env.RECONCILIATION_CODE?.trim() ?? '';
+      if (!code) {
+        throw new Error('Thiếu cấu hình RECONCILIATION_CODE.');
       }
       const availableCodes = await this.reconciliationService.getCodes();
       if (!availableCodes.some((availableCode) => availableCode.code === code)) {
         throw new Error(
-          'RECONCILIATION_CODE không có trong cấu hình đối soát MongoDB.',
+          'RECONCILIATION_CODE không có trong collection reconciliation.',
         );
       }
 
@@ -123,25 +114,26 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
         this.toUploadedFile('afc.xlsx', afcBuffer),
         this.toUploadedFile('partner.xlsx', partnerBuffer),
         code,
-        { fromDate, toDate },
       );
+      if (!Buffer.isBuffer(output)) {
+        throw new Error('Không nhận được workbook kết quả đối soát.');
+      }
 
       const outputDirectory = resolve(
         process.env.RECONCILIATION_OUTPUT_DIR?.trim() || 'output',
       );
       await mkdir(outputDirectory, { recursive: true });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const safeCode = code.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
       const outputPath = join(
         outputDirectory,
-        `reconciliation-${code}-${timestamp}.xlsx`,
+        `reconciliation-${safeCode}-${timestamp}.xlsx`,
       );
       await writeFile(outputPath, output);
       this.logger.log(`Đã tạo file đối soát: ${outputPath}`);
       await this.auditLogService.recordSystemEvent('cron_success', {
         code,
         outputPath,
-        fromDate,
-        toDate,
       });
     } catch (error) {
       const message =
@@ -207,21 +199,4 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
     return { originalname, buffer };
   }
 
-  private isValidDate(value: string): boolean {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-    if (!match) {
-      return false;
-    }
-
-    const [, yearText, monthText, dayText] = match;
-    const year = Number(yearText);
-    const month = Number(monthText);
-    const day = Number(dayText);
-    const date = new Date(Date.UTC(year, month - 1, day));
-    return (
-      date.getUTCFullYear() === year &&
-      date.getUTCMonth() === month - 1 &&
-      date.getUTCDate() === day
-    );
-  }
 }

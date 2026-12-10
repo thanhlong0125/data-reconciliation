@@ -5,24 +5,20 @@ export interface CutKeyConfig {
   index: number;
 }
 
-export type RefundHandlingMode = 'REMOVE_ONLY' | 'PAIR';
-
-export interface RefundHandlingConfig {
-  key?: string;
-  active: boolean;
-  mode?: RefundHandlingMode;
+export enum RefundHandlingMode {
+  REMOVE_ONLY = 'REMOVE_ONLY',
+  PAIR = 'PAIR',
 }
 
-export interface ReconciliationConfigDocument extends Document {
-  _id?: ObjectId;
-  code: number;
+export interface ReconciliationConfig {
   name: string;
   partner: {
     key: string;
     price: string;
     time: string;
     ignore?: string;
-    refundHandling?: RefundHandlingConfig;
+    refundKey?: string;
+    refundMode?: RefundHandlingMode;
     cutKey?: CutKeyConfig;
   };
   afc: {
@@ -33,5 +29,13 @@ export interface ReconciliationConfigDocument extends Document {
     cutKey?: CutKeyConfig;
   };
   ignoreFailedPartnerTransactions?: boolean;
+  active?: boolean;
+}
+
+export interface ReconciliationConfigDocument
+  extends Document,
+    ReconciliationConfig {
+  _id?: ObjectId;
+  code: number;
   active: boolean;
 }

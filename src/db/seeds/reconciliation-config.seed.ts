@@ -9,9 +9,6 @@ export const RECONCILIATION_CONFIG_SEED: ReconciliationConfigDocument[] = [
       price: '',
       time: '',
       ignore: '',
-      refundHandling: {
-        active: false,
-      },
       cutKey: {
         key: 'abc',
         index: 1,

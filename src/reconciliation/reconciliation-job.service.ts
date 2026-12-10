@@ -12,7 +12,6 @@ import { randomUUID } from 'node:crypto';
 import { AuditLogService } from '../db/audit-log.service';
 import type { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 import { ReconciliationService } from './reconciliation.service';
-import type { DateRange } from './reconciliation.service';
 
 type JobState = 'queued' | 'processing' | 'completed' | 'failed';
 
@@ -28,8 +27,7 @@ interface ReconciliationJob {
 interface ReconciliationJobInput {
   afcFile: UploadedExcelFile;
   partnerFile: UploadedExcelFile;
-  code: number;
-  dateRange: DateRange;
+  code: string;
   owner?: string;
 }
 
@@ -120,18 +118,19 @@ export class ReconciliationJobService
   ): Promise<void> {
     job.state = 'processing';
     try {
-      job.output = await this.reconciliationService.checkCodeAndHandle(
+      const output = await this.reconciliationService.checkCodeAndHandle(
         input.afcFile,
         input.partnerFile,
         input.code,
-        input.dateRange,
       );
+      if (!Buffer.isBuffer(output)) {
+        throw new Error('Không nhận được workbook kết quả đối soát.');
+      }
+      job.output = output;
       job.state = 'completed';
       void this.auditLogService
         .recordUserAction(input.owner, 'reconciliation', {
           code: input.code,
-          fromDate: input.dateRange.fromDate,
-          toDate: input.dateRange.toDate,
           partnerFilename: input.partnerFile.originalname,
           afcFilename: input.afcFile.originalname,
         })
