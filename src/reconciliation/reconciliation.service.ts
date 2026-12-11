@@ -253,6 +253,7 @@ export interface ReconciliationRequestBody {
   validationId?: string;
   partnerFileId?: string;
   afcFileId?: string;
+  supplementalFileId?: string;
 }
 
 export interface AsyncReconciliationResponse {

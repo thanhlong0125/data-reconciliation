@@ -580,10 +580,19 @@
           </div>
         </div>
 
+        <div class="field">
+          <label class="field-label" for="supplementalFile">
+            File bổ sung (không bắt buộc)
+          </label>
+          <select id="supplementalFile" name="supplementalFileId" disabled>
+            <option value="">Không chọn file bổ sung</option>
+          </select>
+        </div>
+
         <div class="divider"></div>
 
         <div class="field">
-          <label class="field-label" for="code">Mã đối soát <span class="required" aria-hidden="true">*</span></label>
+          <label class="field-label" for="code">Loại đối soát <span class="required" aria-hidden="true">*</span></label>
           <select id="code" name="code" required>
             <option value="">Chọn kênh thanh toán</option>
           </select>
@@ -700,6 +709,8 @@
       const inputFolder = document.getElementById('inputFolder');
       const partnerFile = document.getElementById('partnerFile');
       const afcFile = document.getElementById('afcFile');
+      const supplementalFile = document.getElementById('supplementalFile');
+      const fileSelects = [partnerFile, afcFile, supplementalFile];
       const columnInputs = {
         partnerKey: document.getElementById('partnerKey'),
         partnerPrice: document.getElementById('partnerPrice'),
@@ -796,8 +807,9 @@
 
       async function loadDirectusFolders() {
         inputFolder.disabled = true;
-        partnerFile.disabled = true;
-        afcFile.disabled = true;
+        fileSelects.forEach((select) => {
+          select.disabled = true;
+        });
         try {
           const response = await fetch(DIRECTUS_FOLDERS_API_URL);
           if (!response.ok) {
@@ -832,11 +844,13 @@
           inputFolder.value = folders[0]?.id || '';
           inputFolder.disabled = folders.length === 0;
 
-          [partnerFile, afcFile].forEach((select) => {
+          fileSelects.forEach((select) => {
             select.replaceChildren();
             const placeholder = document.createElement('option');
             placeholder.value = '';
-            placeholder.textContent = 'Chọn thư mục trước';
+            placeholder.textContent = select === supplementalFile
+              ? 'Không chọn file bổ sung'
+              : 'Chọn thư mục trước';
             select.appendChild(placeholder);
             select.disabled = true;
           });
@@ -864,8 +878,9 @@
       }
 
       async function loadDirectusFiles(folderId) {
-        partnerFile.disabled = true;
-        afcFile.disabled = true;
+        fileSelects.forEach((select) => {
+          select.disabled = true;
+        });
         try {
           const response = await fetch(
             `${DIRECTUS_FILES_API_URL}?folderId=${encodeURIComponent(folderId)}`,
@@ -888,13 +903,15 @@
             throw new Error('Directus trả về danh sách file không hợp lệ.');
           }
 
-          [partnerFile, afcFile].forEach((select, index) => {
+          fileSelects.forEach((select) => {
             select.replaceChildren();
             const placeholder = document.createElement('option');
             placeholder.value = '';
-            placeholder.textContent = index === 0
+            placeholder.textContent = select === partnerFile
               ? 'Chọn file đối tác'
-              : 'Chọn file AFC';
+              : select === afcFile
+                ? 'Chọn file AFC'
+                : 'Không chọn file bổ sung';
             select.appendChild(placeholder);
 
             files.forEach((file) => {
@@ -906,7 +923,8 @@
                 : file.name;
               select.appendChild(option);
             });
-            select.disabled = files.length === 0;
+            select.disabled =
+              files.length === 0 && select !== supplementalFile;
           });
 
           if (files.length === 0) {
@@ -918,8 +936,9 @@
         } catch (error) {
           if (inputFolder.value !== folderId) return;
           console.error('Failed to load Directus files:', error);
-          partnerFile.disabled = true;
-          afcFile.disabled = true;
+          fileSelects.forEach((select) => {
+            select.disabled = true;
+          });
           showError(
             error.message ||
               'Không thể tải danh sách file từ Directus. Vui lòng thử tải lại trang.',
@@ -936,14 +955,16 @@
 
       inputFolder.addEventListener('change', () => {
         clearError();
-        [partnerFile, afcFile].forEach((select) => {
+        fileSelects.forEach((select) => {
           clearFieldError(select);
           select.replaceChildren();
           const placeholder = document.createElement('option');
           placeholder.value = '';
-          placeholder.textContent = inputFolder.value
-            ? 'Đang tải danh sách file...'
-            : 'Chọn thư mục trước';
+          placeholder.textContent = select === supplementalFile
+            ? 'Không chọn file bổ sung'
+            : inputFolder.value
+              ? 'Đang tải danh sách file...'
+              : 'Chọn thư mục trước';
           select.appendChild(placeholder);
           select.disabled = true;
         });
@@ -1059,6 +1080,7 @@
       const allValidatedInputs = [
         partnerFile,
         afcFile,
+        supplementalFile,
         code,
       ];
 
@@ -1195,6 +1217,9 @@
         const validationRequest = {
           partnerFileId: partnerFile.value,
           afcFileId: afcFile.value,
+          ...(supplementalFile.value
+            ? { supplementalFileId: supplementalFile.value }
+            : {}),
           code: code.value,
         };
         checkButton.disabled = true;
