@@ -83,7 +83,7 @@ export class DirectusService implements OnModuleInit {
         'afc_price',
         'afc_cut_key',
         'afc_add_key',
-        'refund_mode',
+        'partner_refund_mode',
       ].join(','),
     });
     const item = await this.request<Record<string, unknown>>(

@@ -53,17 +53,21 @@ parameters for pagination.
 Each workbook must contain exactly one worksheet. The API reads the first
 worksheet regardless of its name and processes its rows in a streaming pass.
 
-Refund handling uses the Directus `refund_mode` object with `key` and `mode`.
-`key` names the partner column containing refund status; without it, refund
-rows are not detected. `mode: 'REMOVE_ONLY'` (or no mode) keeps detected
-refunds in the `Hoàn tiền` sheet and excludes them from normal reconciliation.
+Refund handling uses the Directus `partner_refund_mode` repeater JSON. Each
+entry can contain comma-separated `key` and `value` strings and an optional
+`mode`. Each key is a partner status column; a row is treated as a refund if
+any configured column matches any configured value (case-insensitive). Entries
+without a key are skipped; without values, refund rows are not detected.
+`mode: 'REMOVE_ONLY'` (or no mode) keeps detected refunds in the `Hoàn tiền`
+sheet and excludes them from normal reconciliation.
 In `PAIR` mode, a refund is kept in that
 sheet and its original transaction is removed from both files only when a
 one-to-one match exists on both sides. If no pair is found, the refund is
 omitted from the sheet and the same-key partner transaction is excluded. AFC
 rows are only excluded when a one-to-one pair is found. Configurations that
-used `partner.refund` should put that column name in `refund_mode.key` and set
-`refund_mode.mode` to `REMOVE_ONLY` or `PAIR`.
+used `partner.refund` should put the column name(s) in
+`partner_refund_mode.key`, allowed status value(s) in `partner_refund_mode.value`,
+and optionally set `partner_refund_mode.mode` to `REMOVE_ONLY` or `PAIR`.
 In `PAIR` mode, `TongHopGiaiTrinh` also reports the count and total value of
 paired refunds as `Thu bù - Hoàn tiền`.
 Detail sheets are only included when they contain transaction rows;

@@ -84,49 +84,97 @@ function normalizeCutKey(
 
 function normalizeRefundMode(
   value: unknown,
-): { key: string; mode?: RefundHandlingMode } | undefined {
+): {
+  keys: string[];
+  values: string[];
+  mode?: RefundHandlingMode;
+} | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
-  if (typeof value !== 'object' || Array.isArray(value)) {
+  const entries = Array.isArray(value) ? value : [value];
+  if (
+    entries.some(
+      (entry) =>
+        entry === null || typeof entry !== 'object' || Array.isArray(entry),
+    )
+  ) {
     throw new BadGatewayException(
-      'Field cấu hình Directus "refund_mode" phải chứa object có key và mode.',
+      'Field cấu hình Directus "partner_refund_mode" phải là object hoặc mảng object.',
     );
   }
 
-  const refundConfig = value as ConfigRecord;
-  const rawKey = refundConfig.key;
-  if (rawKey === undefined || rawKey === null) {
-    return undefined;
-  }
-  if (typeof rawKey !== 'string') {
-    throw new BadGatewayException(
-      'Field cấu hình Directus "refund_mode.key" phải là chuỗi.',
+  const keys = new Set<string>();
+  const values = new Set<string>();
+  let mode: RefundHandlingMode | undefined;
+
+  for (const entry of entries as ConfigRecord[]) {
+    const rawKey = entry.key;
+    if (rawKey === undefined || rawKey === null || rawKey === '') {
+      continue;
+    }
+    if (typeof rawKey !== 'string') {
+      throw new BadGatewayException(
+        'Field cấu hình Directus "partner_refund_mode.key" phải là chuỗi.',
+      );
+    }
+    const entryKeys = rawKey
+      .split(',')
+      .map((key) => key.trim())
+      .filter(Boolean);
+    if (!entryKeys.length) {
+      continue;
+    }
+    entryKeys.forEach((key) => keys.add(key));
+
+    const rawValue = entry.value;
+    if (
+      rawValue !== undefined &&
+      rawValue !== null &&
+      typeof rawValue !== 'string'
+    ) {
+      throw new BadGatewayException(
+        'Field cấu hình Directus "partner_refund_mode.value" phải là chuỗi.',
+      );
+    }
+    if (typeof rawValue === 'string') {
+      rawValue
+        .split(',')
+        .map((status) =>
+          status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
+        )
+        .filter(Boolean)
+        .forEach((status) => values.add(status));
+    }
+
+    const rawMode = entry.mode;
+    if (rawMode === undefined || rawMode === null || rawMode === '') {
+      continue;
+    }
+    if (typeof rawMode !== 'string') {
+      throw new BadGatewayException(
+        'Field cấu hình Directus "partner_refund_mode.mode" phải là chuỗi.',
+      );
+    }
+    const normalizedMode = Object.values(RefundHandlingMode).find(
+      (validMode) => validMode === rawMode.trim(),
     );
-  }
-  const key = rawKey.trim();
-  if (!key) {
-    return undefined;
+    if (!normalizedMode) {
+      throw new BadGatewayException(
+        `Mode xử lý hoàn tiền Directus "${rawMode}" không hợp lệ.`,
+      );
+    }
+    mode = normalizedMode;
   }
 
-  const rawMode = refundConfig.mode;
-  if (rawMode === undefined || rawMode === null || rawMode === '') {
-    return { key };
+  if (!keys.size) {
+    return undefined;
   }
-  if (typeof rawMode !== 'string') {
-    throw new BadGatewayException(
-      'Field cấu hình Directus "refund_mode.mode" phải là chuỗi.',
-    );
-  }
-  const normalizedMode = Object.values(RefundHandlingMode).find(
-    (validMode) => validMode === rawMode,
-  );
-  if (!normalizedMode) {
-    throw new BadGatewayException(
-      `Mode xử lý hoàn tiền Directus "${rawMode}" không hợp lệ.`,
-    );
-  }
-  return { key, mode: normalizedMode };
+  return {
+    keys: Array.from(keys),
+    values: Array.from(values),
+    ...(mode ? { mode } : {}),
+  };
 }
 
 function mapDirectusReconciliationConfig(
@@ -151,7 +199,7 @@ function mapDirectusReconciliationConfig(
     );
   }
   const partnerIgnore = directusStringField(item, 'partner_ignore');
-  const refundConfig = normalizeRefundMode(item.refund_mode);
+  const refundConfig = normalizeRefundMode(item.partner_refund_mode);
   const partnerCutKey = normalizeCutKey(
     'partner_cut_key',
     item.partner_cut_key,
@@ -171,7 +219,8 @@ function mapDirectusReconciliationConfig(
       price: directusStringField(item, 'partner_price', true)!,
       time: directusStringField(item, 'partner_time', true)!,
       ...(partnerIgnore !== undefined ? { ignore: partnerIgnore } : {}),
-      ...(refundConfig ? { refundKey: refundConfig.key } : {}),
+      ...(refundConfig ? { refundKeys: refundConfig.keys } : {}),
+      ...(refundConfig ? { refundValues: refundConfig.values } : {}),
       ...(refundConfig?.mode ? { refundMode: refundConfig.mode } : {}),
       ...(partnerCutKey ? { cutKey: partnerCutKey } : {}),
     },
@@ -659,7 +708,8 @@ export class ReconciliationService {
       partnerFile,
       config.partner,
       config.afc,
-      config.partner.refundKey?.trim() || undefined,
+      config.partner.refundKeys,
+      config.partner.refundValues,
       config.partner.ignore?.trim() || undefined,
       config.partner.refundMode,
       config.ignoreFailedPartnerTransactions,
@@ -672,7 +722,8 @@ export class ReconciliationService {
     partnerFile: ReconciliationExcelFile,
     partnerColumns: ReconciliationConfig['partner'],
     afcColumns: ReconciliationConfig['afc'],
-    keyRefund: string | undefined,
+    refundKeys: string[] | undefined,
+    refundValues: string[] | undefined,
     keyIgnore: string | undefined,
     refundMode: RefundHandlingMode | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
@@ -684,7 +735,8 @@ export class ReconciliationService {
         'partnerFile',
         partnerColumns.key,
         partnerColumns.price,
-        keyRefund,
+        refundKeys,
+        refundValues,
         keyIgnore,
         ignoreFailedPartnerTransactions,
       ),
@@ -702,7 +754,10 @@ export class ReconciliationService {
       afcAddKey: afcColumns.addKey,
       afcCutKey: afcColumns.cutKey,
       partnerCutKey: partnerColumns.cutKey,
-      pairRefunds: Boolean(keyRefund && refundMode === RefundHandlingMode.PAIR),
+      pairRefunds: Boolean(
+        refundKeys?.length && refundValues?.length &&
+          refundMode === RefundHandlingMode.PAIR,
+      ),
       partnerName,
     };
   }

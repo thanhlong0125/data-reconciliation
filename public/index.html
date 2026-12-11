@@ -624,6 +624,7 @@
               </p>
             </div>
 
+
             <div class="field">
               <label class="field-label" for="partnerIgnore">
                 Cột trạng thái ignore partner
@@ -656,6 +657,13 @@
                 Cột số tiền AFC <span class="required" aria-hidden="true">*</span>
               </label>
               <input id="afcPrice" name="afcPrice" type="text" required disabled>
+            </div>
+            
+            <div class="field">
+              <label class="field-label" for="valueRefund">
+                Giá trị trạng thái hoàn tiền partner
+              </label>
+              <input id="valueRefund" name="valueRefund" type="text" disabled>
             </div>
           </div>
         </div>
@@ -697,6 +705,7 @@
         partnerPrice: document.getElementById('partnerPrice'),
         partnerTime: document.getElementById('partnerTime'),
         partnerRefund: document.getElementById('keyRefund'),
+        partnerRefundValue: document.getElementById('valueRefund'),
         partnerIgnore: document.getElementById('partnerIgnore'),
         afcKey: document.getElementById('afcKey'),
         afcPrice: document.getElementById('afcPrice'),
@@ -981,7 +990,13 @@
           columnInputs.partnerPrice.value = config.partner.price;
           columnInputs.partnerTime.value = config.partner.time;
           columnInputs.partnerRefund.value =
-            config.partner.refundKey || '';
+            Array.isArray(config.partner.refundKeys)
+              ? config.partner.refundKeys.join(', ')
+              : '';
+          columnInputs.partnerRefundValue.value =
+            Array.isArray(config.partner.refundValues)
+              ? config.partner.refundValues.join(', ')
+              : '';
           columnInputs.partnerIgnore.value =
             typeof config.partner.ignore === 'string'
               ? config.partner.ignore
@@ -1145,6 +1160,7 @@
           Object.values(columnInputs).some(
             (input) =>
               input !== columnInputs.partnerRefund &&
+              input !== columnInputs.partnerRefundValue &&
               input !== columnInputs.partnerIgnore &&
               !input.value.trim(),
           )

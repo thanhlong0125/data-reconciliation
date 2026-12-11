@@ -3,18 +3,11 @@ import ExcelJS from 'exceljs';
 import { Readable } from 'node:stream';
 import type { ReconciliationExcelFile } from '../../public/uploaded-excel-file.type';
 
-enum RefundStatus {
-  REFUNDED = 'hoàn tiền',
-  RETURNED = 'hoàn trả',
-  ZERO = '0',
-}
-
 enum IgnoredStatus {
   REMOVED = '2',
   EXCLUDED = 'loại bỏ',
 }
 
-const REFUND_STATUSES = new Set<string>(Object.values(RefundStatus));
 const IGNORE_STATUSES = new Set<string>(Object.values(IgnoredStatus));
 const logger = new Logger('ExcelSetting');
 
@@ -61,7 +54,8 @@ export async function readExcelRows(
   fileLabel: string,
   keyColumn: string,
   priceColumn: string,
-  refundStatusColumn?: string,
+  refundStatusColumns?: string[],
+  refundStatusValues?: string[],
   ignoreStatusColumn?: string,
   ignoreFailedTransactions = false,
 ): Promise<DataSet> {
@@ -71,6 +65,11 @@ export async function readExcelRows(
 
   const rows: DataRow[] = [];
   const refundRows: RefundRow[] = [];
+  const refundStatusSet = new Set(
+    (refundStatusValues ?? []).map((status) =>
+      status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
+    ),
+  );
   let firstSheetFound = false;
   let headersFound = false;
   let fullHeaders: string[] = [];
@@ -101,7 +100,7 @@ export async function readExcelRows(
 
       let keyColumnIndex = 0;
       let priceColumnIndex = 0;
-      let refundStatusColumnIndex: number | undefined;
+      let refundStatusColumnIndexes: number[] = [];
       let ignoreStatusColumnIndex: number | undefined;
       let fullHeaderCount = 0;
 
@@ -135,9 +134,9 @@ export async function readExcelRows(
 
           keyColumnIndex = findColumn(keyColumn);
           priceColumnIndex = findColumn(priceColumn);
-          refundStatusColumnIndex = refundStatusColumn
-            ? findColumn(refundStatusColumn)
-            : undefined;
+          refundStatusColumnIndexes = (refundStatusColumns ?? []).map(
+            findColumn,
+          );
           ignoreStatusColumnIndex = ignoreStatusColumn
             ? findColumn(ignoreStatusColumn)
             : undefined;
@@ -161,7 +160,8 @@ export async function readExcelRows(
         if (
           handleRefundRow(
             row,
-            refundStatusColumnIndex,
+            refundStatusColumnIndexes,
+            refundStatusSet,
             keyColumnIndex,
             fullHeaderCount,
             refundRows,
@@ -412,27 +412,29 @@ function isIgnoredRow(
 
 function isRefundRow(
   row: ExcelJS.Row,
-  statusColumnIndex: number | undefined,
+  statusColumnIndexes: number[],
+  refundStatusValues: Set<string>,
 ): boolean {
-  return (
-    statusColumnIndex !== undefined &&
-    REFUND_STATUSES.has(
+  return statusColumnIndexes.some((columnIndex) =>
+    refundStatusValues.has(
       row
-        .getCell(statusColumnIndex)
+        .getCell(columnIndex)
         .text.trim()
+        .normalize('NFC')
         .toLocaleLowerCase('vi-VN'),
-    )
+    ),
   );
 }
 
 function handleRefundRow(
   row: ExcelJS.Row,
-  statusColumnIndex: number | undefined,
+  statusColumnIndexes: number[],
+  refundStatusValues: Set<string>,
   keyColumnIndex: number,
   fullHeaderCount: number,
   refundRows: RefundRow[],
 ): boolean {
-  if (!isRefundRow(row, statusColumnIndex)) {
+  if (!isRefundRow(row, statusColumnIndexes, refundStatusValues)) {
     return false;
   }
 

@@ -17,7 +17,8 @@ export interface ReconciliationConfig {
     price: string;
     time: string;
     ignore?: string;
-    refundKey?: string;
+    refundKeys?: string[];
+    refundValues?: string[];
     refundMode?: RefundHandlingMode;
     cutKey?: CutKeyConfig;
   };
