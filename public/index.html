@@ -535,7 +535,8 @@
       <div class="notice">
         <span class="notice-icon" aria-hidden="true">i</span>
         <div>
-          <strong>Chọn file từ Directus.</strong> File được đọc và kết quả lưu qua backend an toàn.
+          <strong>Chọn bản ghi đối soát từ Directus.</strong>
+          File 1 và file 2 được lấy tự động qua backend.
         </div>
       </div>
 
@@ -546,6 +547,7 @@
         aria-live="polite">Chưa kiểm tra file.</textarea>
 
       <form id="reconciliationForm" method="post" novalidate>
+        <!-- Luồng cũ: chọn thư mục và từng file riêng.
         <div class="field">
           <label class="field-label" for="inputFolder">Thư mục Directus</label>
           <select id="inputFolder" required disabled>
@@ -588,9 +590,23 @@
             <option value="">Không chọn file bổ sung</option>
           </select>
         </div>
+        -->
+
+        <div class="field">
+          <label class="field-label" for="reconciliationRecord">
+            Bản ghi đối soát
+          </label>
+          <select id="reconciliationRecord" required disabled>
+            <option value="">Đang tải danh sách bản ghi Directus...</option>
+          </select>
+          <p class="hint">
+            File 1 được dùng làm file đối tác; file 2 được dùng làm file AFC.
+          </p>
+        </div>
 
         <div class="divider"></div>
 
+        <!-- Mã cấu hình được tự động lấy từ bản ghi đối soát đã chọn.
         <div class="field">
           <label class="field-label" for="code">Loại đối soát <span class="required" aria-hidden="true">*</span></label>
           <select id="code" name="code" required>
@@ -598,6 +614,8 @@
           </select>
           <p class="hint">Sau khi kiểm tra file, đối soát sẽ chạy nền và thông báo khi file sẵn sàng.</p>
         </div>
+        -->
+        <select id="code" hidden disabled></select>
 
         <div class="column-header-grid">
           <!-- Partner bên trái -->
@@ -681,8 +699,8 @@
 
         <div class="actions">
           <div class="constraints">
-            Chỉ hiển thị file <strong>.xlsx</strong><br>
-            Nguồn: folder đối soát trên Directus
+            Chỉ xử lý file <strong>.xlsx</strong><br>
+            Nguồn: các bản ghi đã publish trong reconciliation
           </div>
           <div class="action-buttons">
             <button id="checkButton" class="submit-button check-button" type="button">Kiểm tra file</button>
@@ -697,8 +715,11 @@
     (() => {
       const ASYNC_API_URL = '/reconciliation/readfile/async';
       const VALIDATE_API_URL = '/reconciliation/readfile/validate';
+      const RECONCILIATION_RECORDS_API_URL = '/reconciliation/records';
+      /* API của luồng chọn file cũ:
       const DIRECTUS_FOLDERS_API_URL = '/reconciliation/directus-folders';
       const DIRECTUS_FILES_API_URL = '/reconciliation/directus-files';
+      */
       const form = document.getElementById('reconciliationForm');
       const code = document.getElementById('code');
       const errorBox = document.getElementById('errorBox');
@@ -706,11 +727,14 @@
       const validationLog = document.getElementById('validationLog');
       const checkButton = document.getElementById('checkButton');
       const submitButton = document.getElementById('submitButton');
+      const reconciliationRecord = document.getElementById('reconciliationRecord');
+      /* Các element của luồng chọn file cũ:
       const inputFolder = document.getElementById('inputFolder');
       const partnerFile = document.getElementById('partnerFile');
       const afcFile = document.getElementById('afcFile');
       const supplementalFile = document.getElementById('supplementalFile');
       const fileSelects = [partnerFile, afcFile, supplementalFile];
+      */
       const columnInputs = {
         partnerKey: document.getElementById('partnerKey'),
         partnerPrice: document.getElementById('partnerPrice'),
@@ -770,6 +794,7 @@
         if (state) validationLog.classList.add(state);
       }
 
+      /* Luồng cũ: tải danh sách mã cấu hình riêng.
       async function loadCodes() {
         code.disabled = true;
 
@@ -798,13 +823,15 @@
             code.appendChild(option);
           });
 
-          code.disabled = false;
+          code.disabled = true;
         } catch (error) {
           console.error('Failed to load reconciliation codes:', error);
           showError('Không thể tải danh sách kênh thanh toán. Vui lòng tải lại trang.');
         }
       }
+      */
 
+      /* Luồng cũ: tải thư mục và danh sách file riêng.
       async function loadDirectusFolders() {
         inputFolder.disabled = true;
         fileSelects.forEach((select) => {
@@ -973,6 +1000,82 @@
           void loadDirectusFiles(inputFolder.value);
         }
       });
+      */
+
+      let reconciliationRecords = [];
+
+      async function loadReconciliationRecords() {
+        reconciliationRecord.disabled = true;
+        try {
+          const response = await fetch(RECONCILIATION_RECORDS_API_URL);
+          if (!response.ok) {
+            throw new Error(await getErrorMessage(response));
+          }
+          const records = await response.json();
+          if (
+            !Array.isArray(records) ||
+            records.some(
+              (record) =>
+                !record ||
+                typeof record.id !== 'string' ||
+                typeof record.name !== 'string' ||
+                typeof record.config !== 'string',
+            )
+          ) {
+            throw new Error('Directus trả về danh sách bản ghi đối soát không hợp lệ.');
+          }
+
+          reconciliationRecords = records;
+          reconciliationRecord.replaceChildren();
+          const placeholder = document.createElement('option');
+          placeholder.value = '';
+          placeholder.textContent = 'Chọn bản ghi đối soát';
+          reconciliationRecord.appendChild(placeholder);
+
+          records.forEach((record) => {
+            const option = document.createElement('option');
+            option.value = record.id;
+            option.textContent = record.name;
+            reconciliationRecord.appendChild(option);
+          });
+          reconciliationRecord.disabled = records.length === 0;
+
+          if (records.length === 0) {
+            writeValidationLog(
+              'Không tìm thấy bản ghi đối soát đã publish trên Directus.',
+              'error',
+            );
+          }
+        } catch (error) {
+          console.error('Failed to load reconciliation records:', error);
+          showError(
+            error.message ||
+              'Không thể tải danh sách bản ghi đối soát từ Directus.',
+          );
+          writeValidationLog(
+            `Không tải được danh sách bản ghi:\n${error.message || 'Lỗi không xác định.'}`,
+            'error',
+          );
+        }
+      }
+
+      reconciliationRecord.addEventListener('change', () => {
+        clearError();
+        const selectedRecord = reconciliationRecords.find(
+          (record) => record.id === reconciliationRecord.value,
+        );
+        code.replaceChildren();
+        if (selectedRecord) {
+          const option = document.createElement('option');
+          option.value = selectedRecord.config;
+          option.textContent = selectedRecord.config;
+          code.appendChild(option);
+        }
+        code.value = selectedRecord?.config || '';
+        code.dispatchEvent(new Event('change'));
+      });
+
+      void loadReconciliationRecords();
 
       code.addEventListener('change', async () => {
         clearError();
@@ -983,6 +1086,7 @@
         if (!code.value) return;
 
         code.disabled = true;
+        reconciliationRecord.disabled = true;
         submitButton.disabled = true;
         try {
           const response = await fetch(
@@ -1044,7 +1148,8 @@
           console.error('Failed to load reconciliation config:', error);
           showError('Không thể tải cấu hình cột của kênh đã chọn.');
         } finally {
-          code.disabled = false;
+          code.disabled = true;
+          reconciliationRecord.disabled = reconciliationRecords.length === 0;
           submitButton.disabled = false;
         }
       });
@@ -1077,12 +1182,7 @@
         input.removeAttribute('aria-invalid');
       }
 
-      const allValidatedInputs = [
-        partnerFile,
-        afcFile,
-        supplementalFile,
-        code,
-      ];
+      const allValidatedInputs = [reconciliationRecord];
 
       allValidatedInputs.forEach((input) => {
         input.addEventListener('change', () => {
@@ -1162,23 +1262,19 @@
         };
 
         validate(
-          partnerFile,
-          partnerFile.value ? '' : 'Vui lòng chọn file đối tác.',
+          reconciliationRecord,
+          reconciliationRecord.value
+            ? ''
+            : 'Vui lòng chọn bản ghi đối soát.',
         );
-        validate(afcFile, afcFile.value ? '' : 'Vui lòng chọn file AFC.');
-        if (
-          partnerFile.value &&
-          afcFile.value &&
-          partnerFile.value === afcFile.value
-        ) {
-          validate(afcFile, 'File đối tác và file AFC phải khác nhau.');
-        }
-        validate(code, code.value ? '' : 'Vui lòng chọn mã đối soát.');
 
-        if (code.value && !selectedConfigLoaded) {
-          validate(code, 'Vui lòng chờ cấu hình kênh được tải.');
+        if (reconciliationRecord.value && !selectedConfigLoaded) {
+          validate(
+            reconciliationRecord,
+            'Vui lòng chờ cấu hình của bản ghi được tải.',
+          );
         } else if (
-          code.value &&
+          reconciliationRecord.value &&
           Object.values(columnInputs).some(
             (input) =>
               input !== columnInputs.partnerRefund &&
@@ -1188,7 +1284,7 @@
           )
         ) {
           validate(
-            code,
+            reconciliationRecord,
             'Cấu hình cột cho kênh này chưa đầy đủ. Vui lòng liên hệ quản trị viên.',
           );
         }
@@ -1215,12 +1311,7 @@
 
         const requestRevision = validationRevision;
         const validationRequest = {
-          partnerFileId: partnerFile.value,
-          afcFileId: afcFile.value,
-          ...(supplementalFile.value
-            ? { supplementalFileId: supplementalFile.value }
-            : {}),
-          code: code.value,
+          reconciliationId: reconciliationRecord.value,
         };
         checkButton.disabled = true;
         submitButton.disabled = true;

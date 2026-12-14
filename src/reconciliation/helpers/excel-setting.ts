@@ -1,7 +1,10 @@
 import { BadRequestException, Logger } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { Readable } from 'node:stream';
+import { RefundHandlingMode } from '../../db/models/reconciliation-config.model';
+import type { PartnerStatusRule } from '../../db/models/reconciliation-config.model';
 import type { ReconciliationExcelFile } from '../../public/uploaded-excel-file.type';
+import workbookOutputSetup from './excel-output-setup.json';
 
 enum IgnoredStatus {
   REMOVED = '2',
@@ -10,6 +13,16 @@ enum IgnoredStatus {
 
 const IGNORE_STATUSES = new Set<string>(Object.values(IgnoredStatus));
 const logger = new Logger('ExcelSetting');
+
+function formatWorkbookText(
+  template: string,
+  values: Record<string, string | number>,
+): string {
+  return template.replace(/\{(\w+)\}/g, (placeholder, key: string) => {
+    const value = values[key];
+    return value === undefined ? placeholder : String(value);
+  });
+}
 
 export interface DataRow {
   key: string;
@@ -21,6 +34,7 @@ export interface DataRow {
 export interface RefundRow {
   key: string;
   fullValues: ExcelJS.CellValue[];
+  mode: RefundHandlingMode;
 }
 
 export interface DataSet {
@@ -54,8 +68,7 @@ export async function readExcelRows(
   fileLabel: string,
   keyColumn: string,
   priceColumn: string,
-  refundStatusColumns?: string[],
-  refundStatusValues?: string[],
+  statusRules?: PartnerStatusRule[],
   ignoreStatusColumn?: string,
   ignoreFailedTransactions = false,
 ): Promise<DataSet> {
@@ -65,11 +78,6 @@ export async function readExcelRows(
 
   const rows: DataRow[] = [];
   const refundRows: RefundRow[] = [];
-  const refundStatusSet = new Set(
-    (refundStatusValues ?? []).map((status) =>
-      status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
-    ),
-  );
   let firstSheetFound = false;
   let headersFound = false;
   let fullHeaders: string[] = [];
@@ -100,7 +108,11 @@ export async function readExcelRows(
 
       let keyColumnIndex = 0;
       let priceColumnIndex = 0;
-      let refundStatusColumnIndexes: number[] = [];
+      let compiledStatusRules: Array<{
+        columnIndexes: number[];
+        values: Set<string>;
+        mode: RefundHandlingMode;
+      }> = [];
       let ignoreStatusColumnIndex: number | undefined;
       let fullHeaderCount = 0;
 
@@ -134,9 +146,15 @@ export async function readExcelRows(
 
           keyColumnIndex = findColumn(keyColumn);
           priceColumnIndex = findColumn(priceColumn);
-          refundStatusColumnIndexes = (refundStatusColumns ?? []).map(
-            findColumn,
-          );
+          compiledStatusRules = (statusRules ?? []).map((rule) => ({
+            columnIndexes: rule.keys.map(findColumn),
+            values: new Set(
+              rule.values.map((status) =>
+                status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
+              ),
+            ),
+            mode: rule.mode,
+          }));
           ignoreStatusColumnIndex = ignoreStatusColumn
             ? findColumn(ignoreStatusColumn)
             : undefined;
@@ -157,11 +175,15 @@ export async function readExcelRows(
           continue;
         }
 
+        const statusMode = getMatchedStatusMode(row, compiledStatusRules);
+        if (statusMode === RefundHandlingMode.IGNORE) {
+          continue;
+        }
+
         if (
           handleRefundRow(
             row,
-            refundStatusColumnIndexes,
-            refundStatusSet,
+            statusMode,
             keyColumnIndex,
             fullHeaderCount,
             refundRows,
@@ -223,8 +245,11 @@ export async function writeReconciliationWorkbook(
     const afcHeaderIndexes = new Map(
       afcData.fullHeaders.map((header, index) => [header, index]),
     );
-    const hoanTien = result.addWorksheet('Hoàn tiền');
-    hoanTien.addRow(['Nguồn', ...refundHeaders]);
+    const hoanTien = result.addWorksheet(workbookOutputSetup.sheetNames.refund);
+    hoanTien.addRow([
+      workbookOutputSetup.refund.sourceHeader,
+      ...refundHeaders,
+    ]);
 
     const refundRowCount = Math.max(
       matches.refundRows.length,
@@ -234,7 +259,7 @@ export async function writeReconciliationWorkbook(
       const partnerRow = matches.refundRows[index];
       if (partnerRow) {
         hoanTien.addRow([
-          'partnerFile',
+          workbookOutputSetup.refund.partnerSource,
           ...refundHeaders.map((header) => {
             const columnIndex = partnerHeaderIndexes.get(header);
             return columnIndex === undefined
@@ -247,7 +272,7 @@ export async function writeReconciliationWorkbook(
       const afcRow = afcData.refundRows[index];
       if (afcRow) {
         hoanTien.addRow([
-          'afcFile',
+          workbookOutputSetup.refund.afcSource,
           ...refundHeaders.map((header) => {
             const columnIndex = afcHeaderIndexes.get(header);
             return columnIndex === undefined
@@ -265,83 +290,129 @@ export async function writeReconciliationWorkbook(
   const afcNhieuHonDoiTacRows = matches.afcExtraRows;
   const priceDifferenceRows = matches.priceDifferenceRows;
 
-  const tongHopGiaiTrinh = result.addWorksheet('TongHopGiaiTrinh');
-  tongHopGiaiTrinh.addRow([
-    'STT',
-    'Giải trình',
-    'Chi tiết giao dịch tại',
+  const file = result.addWorksheet(
+    workbookOutputSetup.sheetNames.summary,
+  );
+  file.addRow([
+    workbookOutputSetup.summary.headers.sequence,
+    workbookOutputSetup.summary.headers.explanation,
+    workbookOutputSetup.summary.headers.details,
   ]);
-  tongHopGiaiTrinh.addRow([
-    1,
-    `AFC và Đối tác đều có giao dịch; AFC thu dư ${afcThuDuRows.length} lệnh, tổng tiền ${matches.afcUnmatchedAmount} VND`,
-    'AFC thu dư',
-  ]);
-  tongHopGiaiTrinh.addRow([
-    2,
-    `Đối tác và AFC đều có giao dịch; Đối tác thu dư ${partnerThuDuRows.length} lệnh, tổng tiền ${matches.partnerUnmatchedAmount} VND`,
-    'Đối tác thu dư',
-  ]);
-  tongHopGiaiTrinh.addRow([
-    3,
-    `AFC có ${afcNhieuHonDoiTacRows.length} giao dịch trị giá ${matches.afcExtraAmount} VND nhưng Đối tác không có giao dịch tương ứng`,
-    'AFC nhiều hơn đối tác',
-  ]);
-  tongHopGiaiTrinh.addRow([
-    4,
-    `Đối tác có ${partnerNhieuHonAfcRows.length} giao dịch trị giá ${matches.partnerExtraAmount} VND nhưng AFC không có giao dịch tương ứng`,
-    'Đối tác nhiều hơn AFC',
-  ]);
-  tongHopGiaiTrinh.addRow([
-    5,
-    `Có ${priceDifferenceRows.length} giao dịch khớp mã nhưng lệch giá`,
-    'Giá lệch',
-  ]);
+  const summaryRows = [
+    {
+      explanation: formatWorkbookText(
+        workbookOutputSetup.summary.explanations.afcUnmatched,
+        {
+          count: afcThuDuRows.length,
+          amount: matches.afcUnmatchedAmount,
+        },
+      ),
+      details: workbookOutputSetup.sheetNames.afcUnmatched,
+    },
+    {
+      explanation: formatWorkbookText(
+        workbookOutputSetup.summary.explanations.partnerUnmatched,
+        {
+          count: partnerThuDuRows.length,
+          amount: matches.partnerUnmatchedAmount,
+        },
+      ),
+      details: workbookOutputSetup.sheetNames.partnerUnmatched,
+    },
+    {
+      explanation: formatWorkbookText(
+        workbookOutputSetup.summary.explanations.afcExtra,
+        {
+          count: afcNhieuHonDoiTacRows.length,
+          amount: matches.afcExtraAmount,
+        },
+      ),
+      details: workbookOutputSetup.sheetNames.afcExtra,
+    },
+    {
+      explanation: formatWorkbookText(
+        workbookOutputSetup.summary.explanations.partnerExtra,
+        {
+          count: partnerNhieuHonAfcRows.length,
+          amount: matches.partnerExtraAmount,
+        },
+      ),
+      details: workbookOutputSetup.sheetNames.partnerExtra,
+    },
+    {
+      explanation: formatWorkbookText(
+        workbookOutputSetup.summary.explanations.priceDifference,
+        { count: priceDifferenceRows.length },
+      ),
+      details: workbookOutputSetup.sheetNames.priceDifference,
+    },
+  ];
+  summaryRows.forEach((row, index) => {
+    file.addRow([index + 1, row.explanation, row.details]);
+  });
   if (pairRefunds) {
-    const refundCount = matches.refundRows.length;
+    const refundCount = matches.refundRows.filter(
+      (row) => row.mode === RefundHandlingMode.PAIR,
+    ).length;
     const refundAmount = matches.pairedRefundAmount.toLocaleString('vi-VN');
     const refundTransaction =
-      refundCount === 1 ? 'giao dịch này' : 'các giao dịch này';
-    tongHopGiaiTrinh.addRow([
-      6,
-      `Có ${refundCount} giao dịch trị giá ${refundAmount} VNĐ cả AFC và ${partnerName} đều hoàn tất ghi nhận giao dịch, ` +
-        `nhưng ${partnerName} lại hoàn tiền cho ${refundTransaction}`,
-      'Hoàn tiền',
+      refundCount === 1
+        ? workbookOutputSetup.summary.refundTransactionSingular
+        : workbookOutputSetup.summary.refundTransactionPlural;
+    file.addRow([
+      summaryRows.length + 1,
+      formatWorkbookText(
+        workbookOutputSetup.summary.explanations.pairedRefund,
+        {
+          count: refundCount,
+          amount: refundAmount,
+          partnerName,
+          refundTransaction,
+        },
+      ),
+      workbookOutputSetup.sheetNames.refund,
     ]);
   }
 
   const giaLech =
     priceDifferenceRows.length > 0
-      ? result.addWorksheet('Giá lệch')
+      ? result.addWorksheet(workbookOutputSetup.sheetNames.priceDifference)
       : undefined;
   if (giaLech) {
     giaLech.addRow([
-      'Key đối soát',
-      'Giá partner',
-      'Giá AFC',
-      'Chênh lệch (partner - AFC)',
-      ...partnerData.fullHeaders.map((header) => `Partner - ${header}`),
-      ...afcData.fullHeaders.map((header) => `AFC - ${header}`),
+      workbookOutputSetup.priceDifference.headers.key,
+      workbookOutputSetup.priceDifference.headers.partnerPrice,
+      workbookOutputSetup.priceDifference.headers.afcPrice,
+      workbookOutputSetup.priceDifference.headers.difference,
+      ...partnerData.fullHeaders.map(
+        (header) =>
+          `${workbookOutputSetup.priceDifference.partnerHeaderPrefix}${header}`,
+      ),
+      ...afcData.fullHeaders.map(
+        (header) =>
+          `${workbookOutputSetup.priceDifference.afcHeaderPrefix}${header}`,
+      ),
     ]);
   }
 
   const afcThuDu =
     afcThuDuRows.length > 0
-      ? result.addWorksheet('AFC thu dư')
+      ? result.addWorksheet(workbookOutputSetup.sheetNames.afcUnmatched)
       : undefined;
   afcThuDu?.addRow(afcData.fullHeaders);
   const doiTacThuDu =
     partnerThuDuRows.length > 0
-      ? result.addWorksheet('Đối tác thu dư')
+      ? result.addWorksheet(workbookOutputSetup.sheetNames.partnerUnmatched)
       : undefined;
   doiTacThuDu?.addRow(partnerData.fullHeaders);
   const afcNhieuHonDoiTac =
     afcNhieuHonDoiTacRows.length > 0
-      ? result.addWorksheet('AFC nhiều hơn đối tác')
+      ? result.addWorksheet(workbookOutputSetup.sheetNames.afcExtra)
       : undefined;
   afcNhieuHonDoiTac?.addRow(afcData.fullHeaders);
   const doiTacNhieuHonAfc =
     partnerNhieuHonAfcRows.length > 0
-      ? result.addWorksheet('Đối tác nhiều hơn AFC')
+      ? result.addWorksheet(workbookOutputSetup.sheetNames.partnerExtra)
       : undefined;
   doiTacNhieuHonAfc?.addRow(partnerData.fullHeaders);
 
@@ -410,32 +481,55 @@ function isIgnoredRow(
   );
 }
 
-function isRefundRow(
+function getMatchedStatusMode(
   row: ExcelJS.Row,
-  statusColumnIndexes: number[],
-  refundStatusValues: Set<string>,
-): boolean {
-  return statusColumnIndexes.some((columnIndex) =>
-    refundStatusValues.has(
-      row
-        .getCell(columnIndex)
-        .text.trim()
-        .normalize('NFC')
-        .toLocaleLowerCase('vi-VN'),
-    ),
-  );
+  rules: Array<{
+    columnIndexes: number[];
+    values: Set<string>;
+    mode: RefundHandlingMode;
+  }>,
+): RefundHandlingMode | undefined {
+  const matchingModes = new Set<RefundHandlingMode>();
+  for (const rule of rules) {
+    if (
+      rule.columnIndexes.some((columnIndex) =>
+        rule.values.has(
+          row
+            .getCell(columnIndex)
+            .text.trim()
+            .normalize('NFC')
+            .toLocaleLowerCase('vi-VN'),
+        ),
+      )
+    ) {
+      matchingModes.add(rule.mode);
+    }
+  }
+
+  if (matchingModes.has(RefundHandlingMode.IGNORE)) {
+    return RefundHandlingMode.IGNORE;
+  }
+  if (matchingModes.size > 1) {
+    throw new BadRequestException(
+      'Một dòng dữ liệu khớp nhiều mode xử lý trạng thái khác nhau.',
+    );
+  }
+  return Array.from(matchingModes)[0];
 }
 
 function handleRefundRow(
   row: ExcelJS.Row,
-  statusColumnIndexes: number[],
-  refundStatusValues: Set<string>,
+  mode: RefundHandlingMode | undefined,
   keyColumnIndex: number,
   fullHeaderCount: number,
   refundRows: RefundRow[],
 ): boolean {
-  if (!isRefundRow(row, statusColumnIndexes, refundStatusValues)) {
+  if (!mode) {
     return false;
+  }
+
+  if (mode === RefundHandlingMode.IGNORE) {
+    return true;
   }
 
   const keyCell = row.getCell(keyColumnIndex);
@@ -446,6 +540,7 @@ function handleRefundRow(
       { length: fullHeaderCount },
       (_, index) => row.getCell(index + 1).value,
     ),
+    mode,
   });
   return true;
 }

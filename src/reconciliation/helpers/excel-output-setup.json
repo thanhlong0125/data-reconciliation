@@ -1,0 +1,43 @@
+{
+  "sheetNames": {
+    "refund": "Hoàn tiền",
+    "summary": "TongHopGiaiTrinh",
+    "priceDifference": "Giá lệch",
+    "afcUnmatched": "AFC thu dư",
+    "partnerUnmatched": "Đối tác thu dư",
+    "afcExtra": "AFC nhiều hơn đối tác",
+    "partnerExtra": "Đối tác nhiều hơn AFC"
+  },
+  "refund": {
+    "sourceHeader": "Nguồn",
+    "partnerSource": "partnerFile",
+    "afcSource": "afcFile"
+  },
+  "summary": {
+    "headers": {
+      "sequence": "STT",
+      "explanation": "Giải trình",
+      "details": "Chi tiết giao dịch tại"
+    },
+    "explanations": {
+      "afcUnmatched": "AFC và Đối tác đều có giao dịch; AFC thu dư {count} lệnh, tổng tiền {amount} VND",
+      "partnerUnmatched": "Đối tác và AFC đều có giao dịch; Đối tác thu dư {count} lệnh, tổng tiền {amount} VND",
+      "afcExtra": "AFC có {count} giao dịch trị giá {amount} VND nhưng Đối tác không có giao dịch tương ứng",
+      "partnerExtra": "Đối tác có {count} giao dịch trị giá {amount} VND nhưng AFC không có giao dịch tương ứng",
+      "priceDifference": "Có {count} giao dịch khớp mã nhưng lệch giá",
+      "pairedRefund": "Có {count} giao dịch trị giá {amount} VNĐ cả AFC và {partnerName} đều hoàn tất ghi nhận giao dịch, nhưng {partnerName} lại hoàn tiền cho {refundTransaction}"
+    },
+    "refundTransactionSingular": "giao dịch này",
+    "refundTransactionPlural": "các giao dịch này"
+  },
+  "priceDifference": {
+    "headers": {
+      "key": "Key đối soát",
+      "partnerPrice": "Giá partner",
+      "afcPrice": "Giá AFC",
+      "difference": "Chênh lệch (partner - AFC)"
+    },
+    "partnerHeaderPrefix": "Partner - ",
+    "afcHeaderPrefix": "AFC - "
+  }
+}

@@ -21,6 +21,7 @@ import {
 } from './helpers/excel-setting';
 import type {
   CutKeyConfig,
+  PartnerStatusRule,
   ReconciliationConfig,
 } from '../db/models/reconciliation-config.model';
 import type { ReconciliationExcelFile } from '../public/uploaded-excel-file.type';
@@ -32,6 +33,14 @@ import type {
 } from './helpers/excel-setting';
 
 type ConfigRecord = Record<string, unknown>;
+type KeyBucket = { rows: DataRow[]; processedCount: number };
+
+interface RefundRowsHandlingResult {
+  refundRows: RefundRow[];
+  partnerExcludedRows: Set<DataRow>;
+  afcExcludedRows: Set<DataRow>;
+  pairedRefundAmount: number;
+}
 
 function directusStringField(
   item: ConfigRecord,
@@ -58,37 +67,49 @@ function directusStringField(
 function normalizeCutKey(
   fieldName: string,
   keyValue: unknown,
-  indexValue: unknown,
 ): CutKeyConfig | undefined {
-  const key = keyValue === null ? undefined : keyValue;
-  const index = indexValue === null ? undefined : indexValue;
+  let relationValue = keyValue;
+  if (Array.isArray(relationValue)) {
+    if (relationValue.length === 0) {
+      return undefined;
+    }
+    if (relationValue.length !== 1) {
+      throw new BadGatewayException(
+        `Cấu hình Directus "${fieldName}" chỉ hỗ trợ một quy tắc cut-key.`,
+      );
+    }
+    relationValue = relationValue[0];
+  }
+
+  const relation =
+    relationValue !== null && typeof relationValue === 'object'
+      ? (relationValue as ConfigRecord)
+      : undefined;
+  const key = relation ? relation.key : relationValue;
+  const index = relation?.index;
   if (key === undefined && index === undefined) {
     return undefined;
   }
-  const numericIndex =
-    typeof index === 'number'
-      ? index
-      : typeof index === 'string' && index.trim()
-        ? Number(index)
-        : Number.NaN;
+  const indexString =
+    typeof index === 'number' && Number.isInteger(index)
+      ? String(index)
+      : typeof index === 'string'
+        ? index.trim()
+        : '';
   if (
     typeof key !== 'string' ||
-    !Number.isInteger(numericIndex)
+    !/^\d+(?:\s*,\s*\d+)*$/.test(indexString)
   ) {
     throw new BadGatewayException(
-      `Cấu hình Directus "${fieldName}" cần có key và index hợp lệ.`,
+      `Cấu hình Directus "${fieldName}" cần có key và index hợp lệ (ví dụ: "1,3").`,
     );
   }
-  return { key, index: numericIndex };
+  return { key, index: indexString };
 }
 
-function normalizeRefundMode(
+function normalizePartnerStatusRules(
   value: unknown,
-): {
-  keys: string[];
-  values: string[];
-  mode?: RefundHandlingMode;
-} | undefined {
+): PartnerStatusRule[] | undefined {
   if (value === undefined || value === null) {
     return undefined;
   }
@@ -104,9 +125,11 @@ function normalizeRefundMode(
     );
   }
 
-  const keys = new Set<string>();
-  const values = new Set<string>();
-  let mode: RefundHandlingMode | undefined;
+  const parsedEntries: Array<{
+    keys: string[];
+    values: string[];
+    mode: RefundHandlingMode;
+  }> = [];
 
   for (const entry of entries as ConfigRecord[]) {
     const rawKey = entry.key;
@@ -118,14 +141,13 @@ function normalizeRefundMode(
         'Field cấu hình Directus "partner_refund_mode.key" phải là chuỗi.',
       );
     }
-    const entryKeys = rawKey
+    const keys = rawKey
       .split(',')
       .map((key) => key.trim())
       .filter(Boolean);
-    if (!entryKeys.length) {
+    if (!keys.length) {
       continue;
     }
-    entryKeys.forEach((key) => keys.add(key));
 
     const rawValue = entry.value;
     if (
@@ -137,44 +159,61 @@ function normalizeRefundMode(
         'Field cấu hình Directus "partner_refund_mode.value" phải là chuỗi.',
       );
     }
-    if (typeof rawValue === 'string') {
-      rawValue
-        .split(',')
-        .map((status) =>
-          status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
-        )
-        .filter(Boolean)
-        .forEach((status) => values.add(status));
-    }
-
+    const values =
+      typeof rawValue === 'string'
+        ? rawValue
+            .split(',')
+            .map((status) =>
+              status.trim().normalize('NFC').toLocaleLowerCase('vi-VN'),
+            )
+            .filter(Boolean)
+        : [];
     const rawMode = entry.mode;
-    if (rawMode === undefined || rawMode === null || rawMode === '') {
-      continue;
-    }
-    if (typeof rawMode !== 'string') {
-      throw new BadGatewayException(
-        'Field cấu hình Directus "partner_refund_mode.mode" phải là chuỗi.',
+    let mode = RefundHandlingMode.REMOVE_ONLY;
+    if (rawMode !== undefined && rawMode !== null && rawMode !== '') {
+      if (typeof rawMode !== 'string') {
+        throw new BadGatewayException(
+          'Field cấu hình Directus "partner_refund_mode.mode" phải là chuỗi.',
+        );
+      }
+      const configuredMode = Object.values(RefundHandlingMode).find(
+        (validMode) => validMode === rawMode.trim(),
       );
+      if (!configuredMode) {
+        throw new BadGatewayException(
+          `Mode xử lý trạng thái Directus "${rawMode}" không hợp lệ.`,
+        );
+      }
+      mode = configuredMode;
     }
-    const normalizedMode = Object.values(RefundHandlingMode).find(
-      (validMode) => validMode === rawMode.trim(),
-    );
-    if (!normalizedMode) {
-      throw new BadGatewayException(
-        `Mode xử lý hoàn tiền Directus "${rawMode}" không hợp lệ.`,
-      );
+    if (values.length) {
+      parsedEntries.push({ keys, values, mode });
     }
-    mode = normalizedMode;
   }
 
-  if (!keys.size) {
+  if (!parsedEntries.length) {
     return undefined;
   }
-  return {
-    keys: Array.from(keys),
-    values: Array.from(values),
-    ...(mode ? { mode } : {}),
-  };
+
+  const groupedRules = new Map<
+    RefundHandlingMode,
+    { keys: Set<string>; values: Set<string> }
+  >();
+  for (const entry of parsedEntries) {
+    let rule = groupedRules.get(entry.mode);
+    if (!rule) {
+      rule = { keys: new Set<string>(), values: new Set<string>() };
+      groupedRules.set(entry.mode, rule);
+    }
+    entry.keys.forEach((key) => rule!.keys.add(key));
+    entry.values.forEach((status) => rule!.values.add(status));
+  }
+
+  return Array.from(groupedRules, ([mode, rule]) => ({
+    keys: Array.from(rule.keys),
+    values: Array.from(rule.values),
+    mode,
+  }));
 }
 
 function mapDirectusReconciliationConfig(
@@ -199,18 +238,13 @@ function mapDirectusReconciliationConfig(
     );
   }
   const partnerIgnore = directusStringField(item, 'partner_ignore');
-  const refundConfig = normalizeRefundMode(item.partner_refund_mode);
+  const statusRules = normalizePartnerStatusRules(item.partner_refund_mode);
   const partnerCutKey = normalizeCutKey(
     'partner_cut_key',
     item.partner_cut_key,
-    item.partner_cut_index,
   );
   const afcAddKey = directusStringField(item, 'afc_add_key');
-  const afcCutKey = normalizeCutKey(
-    'afc_cut_key',
-    item.afc_cut_key,
-    item.afc_cut_index,
-  );
+  const afcCutKey = normalizeCutKey('afc_cut_key', item.afc_cut_key);
 
   return {
     name: directusStringField(item, 'id', true)!,
@@ -219,9 +253,7 @@ function mapDirectusReconciliationConfig(
       price: directusStringField(item, 'partner_price', true)!,
       time: directusStringField(item, 'partner_time', true)!,
       ...(partnerIgnore !== undefined ? { ignore: partnerIgnore } : {}),
-      ...(refundConfig ? { refundKeys: refundConfig.keys } : {}),
-      ...(refundConfig ? { refundValues: refundConfig.values } : {}),
-      ...(refundConfig?.mode ? { refundMode: refundConfig.mode } : {}),
+      ...(statusRules ? { statusRules } : {}),
       ...(partnerCutKey ? { cutKey: partnerCutKey } : {}),
     },
     afc: {
@@ -250,6 +282,7 @@ interface PreparedReconciliation {
 
 export interface ReconciliationRequestBody {
   code?: string;
+  reconciliationId: string;
   validationId?: string;
   partnerFileId?: string;
   afcFileId?: string;
@@ -328,7 +361,7 @@ export class ReconciliationService {
   ) {}
 
   async validateReconciliationFiles(
-    body: ReconciliationRequestBody,
+    reconciliation: ReconciliationRequestBody,
     owner?: string,
   ): Promise<ReconciliationValidationResponse> {
     this.removeExpiredValidations();
@@ -345,41 +378,31 @@ export class ReconciliationService {
     this.validationsInProgress++;
     let tempDirectory: string | undefined;
     try {
-      const partnerFileId = body.partnerFileId?.trim();
-      const afcFileId = body.afcFileId?.trim();
-      if (!partnerFileId || !afcFileId) {
+      const sourceRecord =  await this.directusService.getReconciliationRecordFiles( reconciliation.reconciliationId)
+      if (!sourceRecord.file1 || !sourceRecord.file2) {
         throw new BadRequestException(
-          'Vui lòng chọn đủ file đối tác và file AFC từ Directus.',
+          'Vui lòng chọn một item reconciliation có đủ file_1 và file_2.',
         );
       }
-      if (partnerFileId === afcFileId) {
+      if (sourceRecord.file1 === sourceRecord.file2) {
         throw new BadRequestException(
           'File đối tác và file AFC phải là hai file khác nhau.',
         );
       }
-      const code = body.code?.trim() ?? '';
-      if (!code) {
+      if (!sourceRecord.config) {
         throw new BadRequestException('Vui lòng chọn loại đối soát hợp lệ.');
       }
       tempDirectory = await mkdtemp(join(tmpdir(), 'reconciliation-'));
       const outputPath = join(tempDirectory, 'result.xlsx');
-      const inputFolderIds = (
-        await this.directusService.listReconciliationInputFolders()
-      ).map((folder) => folder.id);
 
       const downloads = await Promise.allSettled([
-        this.directusService.openReconciliationInputFile(
-          partnerFileId,
-          inputFolderIds,
-        ),
-        this.directusService.openReconciliationInputFile(
-          afcFileId,
-          inputFolderIds,
-        ),
+         this.directusService.openReconciliationRecordFile(sourceRecord.file1),
+         this.directusService.openReconciliationRecordFile(sourceRecord.file2)
       ]);
 
       const partnerDownload = downloads[0];
       const afcDownload = downloads[1];
+
       if (partnerDownload.status === 'rejected') {
         if (afcDownload.status === 'fulfilled') {
           afcDownload.value.body.destroy();
@@ -405,7 +428,7 @@ export class ReconciliationService {
         await this.checkCodeAndHandle(
           afcFile,
           partnerFile,
-          code,
+          sourceRecord.config,
           outputPath,
         );
       } finally {
@@ -414,7 +437,6 @@ export class ReconciliationService {
       }
 
       const validationId = randomUUID();
-      const expiresAt = Date.now() + VALIDATION_TTL_MS;
       const cleanupTimer = setTimeout(() => {
         const validation = this.validatedReconciliations.get(validationId);
         this.validatedReconciliations.delete(validationId);
@@ -429,8 +451,8 @@ export class ReconciliationService {
         tempDirectory,
         partnerFilename: partnerMetadata.name,
         afcFilename: afcMetadata.name,
-        code,
-        expiresAt,
+        code: sourceRecord.config,
+        expiresAt:Date.now() + VALIDATION_TTL_MS,
         cleanupTimer,
       });
       tempDirectory = undefined;
@@ -709,10 +731,8 @@ export class ReconciliationService {
       partnerFile,
       config.partner,
       config.afc,
-      config.partner.refundKeys,
-      config.partner.refundValues,
+      config.partner.statusRules,
       config.partner.ignore?.trim() || undefined,
-      config.partner.refundMode,
       config.ignoreFailedPartnerTransactions,
       config.name,
     );
@@ -723,10 +743,8 @@ export class ReconciliationService {
     partnerFile: ReconciliationExcelFile,
     partnerColumns: ReconciliationConfig['partner'],
     afcColumns: ReconciliationConfig['afc'],
-    refundKeys: string[] | undefined,
-    refundValues: string[] | undefined,
+    statusRules: PartnerStatusRule[] | undefined,
     keyIgnore: string | undefined,
-    refundMode: RefundHandlingMode | undefined,
     ignoreFailedPartnerTransactions: boolean | undefined,
     partnerName: string,
   ): Promise<PreparedReconciliation> {
@@ -736,8 +754,7 @@ export class ReconciliationService {
         'partnerFile',
         partnerColumns.key,
         partnerColumns.price,
-        refundKeys,
-        refundValues,
+        statusRules,
         keyIgnore,
         ignoreFailedPartnerTransactions,
       ),
@@ -756,8 +773,12 @@ export class ReconciliationService {
       afcCutKey: afcColumns.cutKey,
       partnerCutKey: partnerColumns.cutKey,
       pairRefunds: Boolean(
-        refundKeys?.length && refundValues?.length &&
-          refundMode === RefundHandlingMode.PAIR,
+        statusRules?.some(
+          (rule) =>
+            rule.mode === RefundHandlingMode.PAIR &&
+            rule.keys.length > 0 &&
+            rule.values.length > 0,
+        ),
       ),
       partnerName,
     };
@@ -780,7 +801,6 @@ export class ReconciliationService {
       cutKeyAFC,
       cutKeyPartner,
       partnerData.refundRows,
-      pairRefunds,
     );
     return writeReconciliationWorkbook(
       partnerData,
@@ -802,7 +822,12 @@ export class ReconciliationService {
       return trimmedKey;
     }
     const parts = trimmedKey.split(delimiter);
-    return parts[config.index]?.trim() ?? trimmedKey;
+    const indexes = config.index.split(',').map((index) => Number(index.trim()));
+    const selectedParts = indexes.map((index) => parts[index]?.trim());
+    if (selectedParts.some((part) => part === undefined)) {
+      return trimmedKey;
+    }
+    return selectedParts.join('');
   }
 
   private normalizePartnerKey(
@@ -825,6 +850,103 @@ export class ReconciliationService {
     return `${normalizedPrefix}${keyAfterCut}`;
   }
 
+  private handleRefundRows(
+    refundRows: RefundRow[],
+    cutKeyPartner: CutKeyConfig | undefined,
+    partnerRowsByKey: Map<string, KeyBucket>,
+    afcRowsByKey: Map<string, KeyBucket>,
+  ): RefundRowsHandlingResult {
+    const removeOnlyRows = refundRows.filter(
+      (row) => row.mode === RefundHandlingMode.REMOVE_ONLY,
+    );
+    const pairedRows = refundRows.filter(
+      (row) => row.mode === RefundHandlingMode.PAIR,
+    );
+    if (removeOnlyRows.length + pairedRows.length !== refundRows.length) {
+      throw new BadRequestException(
+        'Mode IGNORE không được phép xuất hiện trong danh sách dòng hoàn tiền.',
+      );
+    }
+
+    const pairedHandling = this.handlePairedRefunds(
+      pairedRows,
+      cutKeyPartner,
+      partnerRowsByKey,
+      afcRowsByKey,
+    );
+    const pairedRefundRows = new Set(pairedHandling.refundRows);
+
+    return {
+      refundRows: refundRows.filter(
+        (row) =>
+          row.mode === RefundHandlingMode.REMOVE_ONLY ||
+          pairedRefundRows.has(row),
+      ),
+      partnerExcludedRows: pairedHandling.partnerExcludedRows,
+      afcExcludedRows: pairedHandling.afcExcludedRows,
+      pairedRefundAmount: pairedHandling.pairedRefundAmount,
+    };
+  }
+
+  private handlePairedRefunds(
+    refundRows: RefundRow[],
+    cutKeyPartner: CutKeyConfig | undefined,
+    partnerRowsByKey: Map<string, KeyBucket>,
+    afcRowsByKey: Map<string, KeyBucket>,
+  ): RefundRowsHandlingResult {
+    const partnerExcludedRows = new Set<DataRow>();
+    const afcExcludedRows = new Set<DataRow>();
+    const outputRefundRows: RefundRow[] = [];
+    const refundOccurrences = new Map<string, number>();
+    let pairedRefundAmount = 0;
+
+    for (const refundRow of refundRows) {
+      if (!refundRow.key) {
+        continue;
+      }
+
+      const key = this.normalizePartnerKey(refundRow.key, cutKeyPartner);
+      const occurrence = refundOccurrences.get(key) ?? 0;
+      refundOccurrences.set(key, occurrence + 1);
+      const partnerRow = partnerRowsByKey.get(key)?.rows[occurrence];
+      const afcRow = afcRowsByKey.get(key)?.rows[occurrence];
+      if (partnerRow && afcRow) {
+        partnerExcludedRows.add(partnerRow);
+        afcExcludedRows.add(afcRow);
+        outputRefundRows.push(refundRow);
+        pairedRefundAmount += partnerRow.price;
+      } else if (partnerRow) {
+        partnerExcludedRows.add(partnerRow);
+      }
+    }
+
+    this.removeExcludedRowsFromBuckets(partnerRowsByKey, partnerExcludedRows);
+    this.removeExcludedRowsFromBuckets(afcRowsByKey, afcExcludedRows);
+
+    return {
+      refundRows: outputRefundRows,
+      partnerExcludedRows,
+      afcExcludedRows,
+      pairedRefundAmount,
+    };
+  }
+
+  private removeExcludedRowsFromBuckets(
+    buckets: Map<string, KeyBucket>,
+    excludedRows: Set<DataRow>,
+  ): void {
+    for (const bucket of buckets.values()) {
+      let writeIndex = 0;
+      for (const row of bucket.rows) {
+        if (!excludedRows.has(row)) {
+          bucket.rows[writeIndex] = row;
+          writeIndex += 1;
+        }
+      }
+      bucket.rows.length = writeIndex;
+    }
+  }
+
   private matchRows(
     partnerRows: DataRow[],
     afcRows: DataRow[],
@@ -832,10 +954,7 @@ export class ReconciliationService {
     cutKeyAFC?: CutKeyConfig,
     cutKeyPartner?: CutKeyConfig,
     refundRows: RefundRow[] = [],
-    pairRefunds = false,
   ): ReconciliationMatchResult {
-    type KeyBucket = { rows: DataRow[]; processedCount: number };
-
     const normalizePartnerRowKey = (row: DataRow): string =>
       this.normalizePartnerKey(row.key, cutKeyPartner);
     const normalizeAfcRowKey = (row: DataRow): string =>
@@ -872,60 +991,22 @@ export class ReconciliationService {
       }
     }
 
-    const partnerExcludedRows = new Set<DataRow>();
-    const afcExcludedRows = new Set<DataRow>();
-    const outputRefundRows = pairRefunds ? [] : refundRows;
-    let pairedRefundAmount = 0;
-    if (pairRefunds) {
-      const refundOccurrences = new Map<string, number>();
-      for (const refundRow of refundRows) {
-        if (!refundRow.key) {
-          continue;
-        }
-
-        const key = this.normalizePartnerKey(refundRow.key, cutKeyPartner);
-        const occurrence = refundOccurrences.get(key) ?? 0;
-        refundOccurrences.set(key, occurrence + 1);
-        const partnerRow = partnerRowsByKey.get(key)?.rows[occurrence];
-        const afcRow = afcRowsByKey.get(key)?.rows[occurrence];
-        if (partnerRow && afcRow) {
-          partnerExcludedRows.add(partnerRow);
-          afcExcludedRows.add(afcRow);
-          outputRefundRows.push(refundRow);
-          pairedRefundAmount += partnerRow.price;
-        } else if (partnerRow) {
-          partnerExcludedRows.add(partnerRow);
-        }
-      }
-
-      const removePairedRows = (
-        buckets: Map<string, KeyBucket>,
-        excludedRows: Set<DataRow>,
-      ): void => {
-        for (const bucket of buckets.values()) {
-          let writeIndex = 0;
-          for (const row of bucket.rows) {
-            if (!excludedRows.has(row)) {
-              bucket.rows[writeIndex] = row;
-              writeIndex += 1;
-            }
-          }
-          bucket.rows.length = writeIndex;
-        }
-      };
-
-      removePairedRows(partnerRowsByKey, partnerExcludedRows);
-      removePairedRows(afcRowsByKey, afcExcludedRows);
-    }
+    const refundHandling = this.handleRefundRows(
+      refundRows,
+      cutKeyPartner,
+      partnerRowsByKey,
+      afcRowsByKey,
+    );
+    const { partnerExcludedRows, afcExcludedRows } = refundHandling;
 
     const matches: ReconciliationMatchResult = {
-      refundRows: outputRefundRows,
+      refundRows: refundHandling.refundRows,
       partnerUnmatchedRows: [],
       partnerExtraRows: [],
       afcUnmatchedRows: [],
       afcExtraRows: [],
       priceDifferenceRows: [],
-      pairedRefundAmount,
+      pairedRefundAmount: refundHandling.pairedRefundAmount,
       partnerUnmatchedAmount: 0,
       partnerExtraAmount: 0,
       afcUnmatchedAmount: 0,

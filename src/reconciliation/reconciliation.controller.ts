@@ -38,6 +38,11 @@ export class ReconciliationController {
     return this.reconciliationService.getCodes();
   }
 
+  @Get('records')
+  listReconciliationRecords() {
+    return this.directusService.listReconciliationRecordOptions();
+  }
+
   @Get('codes/:id')
   getCodeConfig(@Param('id') idValue: string) {
     const id = idValue.trim();

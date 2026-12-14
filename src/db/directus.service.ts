@@ -48,6 +48,18 @@ export interface DirectusStoredFile {
   name: string;
 }
 
+export interface DirectusReconciliationRecordOption {
+  id: string;
+  name: string;
+  config: string;
+}
+
+export interface DirectusReconciliationRecordFiles {
+  config: string;
+  file1: string;
+  file2: string;
+}
+
 @Injectable()
 export class DirectusService implements OnModuleInit {
   private readonly logger = new Logger(DirectusService.name);
@@ -66,6 +78,108 @@ export class DirectusService implements OnModuleInit {
     );
   }
 
+  async listReconciliationRecordOptions(): Promise<
+    DirectusReconciliationRecordOption[]
+  > {
+    const items = await this.readItems<Record<string, unknown>>(
+      'reconciliation',
+      {
+        fields: 'id,name,config,status',
+        limit: 500,
+        sort: '-date_created',
+        'filter[status][_eq]': 'published',
+      },
+    );
+    return items
+      .filter(
+        (item) =>
+          typeof item.status !== 'string' || item.status === 'published',
+      )
+      .map((item) => {
+        if (
+          typeof item.id !== 'string' ||
+          typeof item.name !== 'string' ||
+          typeof item.config !== 'string' ||
+          !item.id.trim() ||
+          !item.name.trim() ||
+          !item.config.trim()
+        ) {
+          throw new BadGatewayException(
+            'Item reconciliation thiếu id, name hoặc config hợp lệ.',
+          );
+        }
+        return {
+          id: item.id.trim(),
+          name: item.name.trim(),
+          config: item.config.trim(),
+        };
+      });
+  }
+
+  async getReconciliationRecordFiles(
+    id: string,
+  ): Promise<DirectusReconciliationRecordFiles> {
+    const search = new URLSearchParams({
+      fields: 'id,status,config,file_1,file_2',
+    });
+    const item = await this.request<Record<string, unknown>>(
+      'GET',
+      `/items/reconciliation/${encodeURIComponent(id)}?${search.toString()}`,
+    );
+    if (!item) {
+      throw new NotFoundException(
+        `Không tìm thấy item reconciliation có ID "${id}".`,
+      );
+    }
+    if (item.status !== 'published') {
+      throw new NotFoundException(
+        `Item reconciliation "${id}" chưa được publish hoặc đã bị tắt.`,
+      );
+    }
+    if (typeof item.config !== 'string' || !item.config.trim()) {
+      throw new BadGatewayException(
+        `Item reconciliation "${id}" thiếu config hợp lệ.`,
+      );
+    }
+
+    return {
+      config: item.config.trim(),
+      file1: this.getRelatedFileId(item.file_1, 'file_1', id),
+      file2: this.getRelatedFileId(item.file_2, 'file_2', id),
+    };
+  }
+
+  async openReconciliationRecordFile(
+    fileId: string,
+  ): Promise<{ id: string; name: string; body: Readable }> {
+    const search = new URLSearchParams({
+      fields: 'id,filename_download,title,type',
+    });
+    const file = await this.request<DirectusFileRecord>(
+      'GET',
+      `/files/${encodeURIComponent(fileId)}?${search.toString()}`,
+    );
+    if (
+      !file ||
+      typeof file.filename_download !== 'string' ||
+      !file.filename_download.toLowerCase().endsWith('.xlsx')
+    ) {
+      throw new NotFoundException(
+        `Không tìm thấy file Excel hợp lệ có ID "${fileId}".`,
+      );
+    }
+
+    const response = await this.fetchDirectusAsset(fileId);
+    if (!response.body) {
+      throw new BadGatewayException('Directus trả về file rỗng.');
+    }
+    return {
+      id: file.id,
+      name: file.title?.trim() || file.filename_download,
+      body: this.toNodeReadable(response.body),
+    };
+  }
+
   async getReconciliationConfigById(
     id: string,
   ): Promise<Record<string, unknown>> {
@@ -76,12 +190,12 @@ export class DirectusService implements OnModuleInit {
         'partner_key',
         'partner_time',
         'partner_price',
-        'partner_cut_key',
+        'partner_cut_key.*',
         'partner_add_key',
         'afc_time',
         'afc_key',
         'afc_price',
-        'afc_cut_key',
+        'afc_cut_key.*',
         'afc_add_key',
         'partner_refund_mode',
       ].join(','),
@@ -693,5 +807,24 @@ export class DirectusService implements OnModuleInit {
         .get<string>('DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID')
         ?.trim() || ''
     );
+  }
+
+  private getRelatedFileId(
+    value: unknown,
+    fieldName: string,
+    recordId: string,
+  ): string {
+    const id =
+      typeof value === 'string'
+        ? value
+        : value && typeof value === 'object' && 'id' in value
+          ? (value as { id?: unknown }).id
+          : undefined;
+    if (typeof id !== 'string' || !id.trim()) {
+      throw new BadGatewayException(
+        `Item reconciliation "${recordId}" thiếu ${fieldName} hợp lệ.`,
+      );
+    }
+    return id.trim();
   }
 }

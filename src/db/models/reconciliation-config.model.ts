@@ -2,12 +2,19 @@ import type { Document, ObjectId } from 'mongodb';
 
 export interface CutKeyConfig {
   key: string;
-  index: number;
+  index: string;
 }
 
 export enum RefundHandlingMode {
   REMOVE_ONLY = 'REMOVE_ONLY',
   PAIR = 'PAIR',
+  IGNORE = 'IGNORE',
+}
+
+export interface PartnerStatusRule {
+  keys: string[];
+  values: string[];
+  mode: RefundHandlingMode;
 }
 
 export interface ReconciliationConfig {
@@ -17,9 +24,7 @@ export interface ReconciliationConfig {
     price: string;
     time: string;
     ignore?: string;
-    refundKeys?: string[];
-    refundValues?: string[];
-    refundMode?: RefundHandlingMode;
+    statusRules?: PartnerStatusRule[];
     cutKey?: CutKeyConfig;
   };
   afc: {
