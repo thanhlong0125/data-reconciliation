@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MongoLogService } from '../db/mongo-log.service';
+import { AuditLogService } from '../db/audit-log.service';
 import { DirectusService } from '../db/directus.service';
 import { RefundHandlingMode } from '../db/models/reconciliation-config.model';
 import {
@@ -356,7 +356,7 @@ export class ReconciliationService {
   private validationsInProgress = 0;
 
   constructor(
-    private readonly mongoLogService: MongoLogService,
+    private readonly auditLogService: AuditLogService,
     private readonly directusService: DirectusService,
   ) {}
 
@@ -591,20 +591,16 @@ export class ReconciliationService {
         );
       job.downloadUrl = `/reconciliation/directus-files/${encodeURIComponent(uploaded.id)}/download`;
       job.status = 'completed';
-      // void this.mongoLogService
-      //   .recordUserAction(input.owner, 'reconciliation', {
-      //     code: input.code,
-      //     partnerFilename: input.partnerFilename,
-      //     afcFilename: input.afcFilename,
-      //     outputFileId: uploaded.id,
-      //   })
-      //   .catch((error: unknown) => {
-      //     this.logger.error(
-      //       `Không ghi được log đối soát: ${
-      //         error instanceof Error ? error.message : 'Lỗi không xác định.'
-      //       }`,
-      //     );
-      //   });
+      void this.auditLogService.recordUserAction(
+        input.owner,
+        'reconciliation',
+        {
+          code: input.code,
+          partnerFilename: input.partnerFilename,
+          afcFilename: input.afcFilename,
+          outputFileId: uploaded.id,
+        },
+      );
     } catch (error) {
       job.status = 'failed';
       job.error =
@@ -612,26 +608,16 @@ export class ReconciliationService {
       this.logger.error(
         `Upload Directus nền cho mã ${input.code} thất bại: ${job.error}`,
       );
-      try {
-        await this.mongoLogService.recordSystemEvent(
-          'async_reconciliation_failed',
-          {
-            code: input.code,
-            partnerFilename: input.partnerFilename,
-            afcFilename: input.afcFilename,
-            userKey: input.owner,
-            message: job.error,
-          },
-        );
-      } catch (loggingError) {
-        this.logger.error(
-          `Không ghi được log lỗi đối soát nền: ${
-            loggingError instanceof Error
-              ? loggingError.message
-              : 'Lỗi không xác định.'
-          }`,
-        );
-      }
+      await this.auditLogService.recordSystemEvent(
+        'async_reconciliation_failed',
+        {
+          code: input.code,
+          partnerFilename: input.partnerFilename,
+          afcFilename: input.afcFilename,
+          userKey: input.owner,
+          message: job.error,
+        },
+      );
     } finally {
       job.expiresAt = Date.now() + JOB_RESULT_RETENTION_MS;
       await this.removeTempDirectory(input.tempDirectory);

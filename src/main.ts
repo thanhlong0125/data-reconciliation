@@ -4,7 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppModule } from './app.module';
-import { MongoHttpExceptionFilter } from './db/mongo-http-exception.filter';
+import { ApiHttpExceptionFilter } from './db/api-http-exception.filter';
 
 async function bootstrap(): Promise<void> {
   const envFile = join(process.cwd(), '.env');
@@ -14,7 +14,7 @@ async function bootstrap(): Promise<void> {
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.set('trust proxy', 1);
-  app.useGlobalFilters(app.get(MongoHttpExceptionFilter));
+  app.useGlobalFilters(app.get(ApiHttpExceptionFilter));
   app.enableShutdownHooks();
   app.useStaticAssets(join(__dirname, '..', 'public'));
   await app.listen(process.env.PORT ?? 3000,'0.0.0.0');

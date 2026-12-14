@@ -9,44 +9,29 @@ Create a Render Web Service from this repository with:
 - Start Command: `npm start`
 
 Render provides `PORT`. NestJS serves the frontend from `public/` and handles
-the reconciliation API on the same domain. The scheduled job remains inactive
-until its source API and reconciliation settings are configured.
+the reconciliation API on the same domain.
 
 `GET /reconciliation/codes` returns Directus item IDs and config names used to
 populate the payment-channel selector. The `code` value is the Directus item ID.
 
 ## Run with Docker Compose
 
-Create a project-root `.env` and set `MONGODB_DATABASE` if needed. The Compose
-file starts MongoDB and overrides `MONGODB_URI` with
-`mongodb://mongo:27017`; MongoDB data persists in the `mongodb_data` volume.
-The `.env` file is passed to the app container at runtime and excluded from the
-image.
+Create a project-root `.env` with the Directus connection settings. The file is
+passed to the app container at runtime and excluded from the image.
 
-Start the app with `docker compose up --build -d`, then open
+Start the app with `docker compose up --build -d --remove-orphans`, then open
 `http://localhost:1111` when `.env` has `PORT=1111`. The `PORT` value controls
 both the host and container port. View logs with `docker compose logs -f app`
-and stop the app with `docker compose down`. Use `docker compose down -v` only
-if you also want to delete the MongoDB data volume.
+and stop the app with `docker compose down`.
 
-## MongoDB logs
-
-Set `MONGODB_URI` to enable MongoDB logging. Optionally set
-`MONGODB_DATABASE`; the default database is `data-reconciliation`. Configure
-the connection string as an environment variable or in the project-root `.env`
-file; `.env` is loaded at startup. Existing process environment values take
-precedence. Do not commit credentials.
-
-The app writes user actions to `user_logs` and system events to `system_logs`.
-The temporary `userKey` is the request IP (not an authenticated identity).
-Logs expire after 10 days. When `MONGODB_URI` is unset, the app continues
-without MongoDB persistence and writes a startup warning.
-Legacy entries in the `uploaded_files` collection remain available through
-the list endpoint below; new uploads and B2 downloads are no longer supported.
-
-`GET /reconciliation/list-uploaded-files` lists legacy files for the current
-user. Use `page` (default `1`) and `limit` (default `10`, maximum `100`) query
-parameters for pagination.
+Audit logs are written to the Directus `reconciliation_logs` collection.
+Configure `DIRECTUS_URL` and `DIRECTUS_TOKEN` in `.env`; grant the token
+permission to create items in that collection. It must have a string `action`
+field and a text `description` field. `description` contains JSON with the
+event type, actor (for user actions), and details. Logs are retained until
+deleted from Directus. Existing legacy logs and uploaded-file metadata are not
+migrated, and the old
+`GET /reconciliation/list-uploaded-files` endpoint has been removed.
 
 ## Reconcile Excel files
 
@@ -122,43 +107,33 @@ includes a `downloadUrl`. The link streams the Directus asset through
 `POST /reconciliation/readfile` endpoint has been removed; the UI now uses the
 background endpoint only.
 
-The file workflow requires `DIRECTUS_URL` and `DIRECTUS_TOKEN` regardless of
-`LOG_STORAGE_PROVIDER`; the token stays on the backend. Configure
+The application requires `DIRECTUS_URL` and `DIRECTUS_TOKEN`; the token stays
+on the backend. Configure
 `DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID` if you want to override the default.
 The token needs permission to read `reconciliation` fields `id`, `name`,
 `status`, `config`, `file_1`, and `file_2`; read the referenced files/assets;
-read mapping fields in `reconciliation_config`; and create files in the output
-folder. Legacy folder/file selection callers still need permission to read
-folders and files/assets in the input folder, configured by
-`DIRECTUS_RECONCILIATION_INPUT_FOLDER_ID` (default
+read mapping fields in `reconciliation_config`; create files in the output
+folder; and create items in `reconciliation_logs`. Legacy folder/file
+selection callers still need permission to read folders and files/assets in the
+input folder, configured by `DIRECTUS_RECONCILIATION_INPUT_FOLDER_ID` (default
 `83b0dc52-46d7-4c96-8a87-a306b73f274f`).
 Validation IDs and job status are in process memory;
 requests and status polling must reach the same server instance. Validation
 IDs expire after 10 minutes and completed job status is retained for 30 minutes.
 
-## Log storage
-
-Set `LOG_STORAGE_PROVIDER=mongo` (default) to write application action and
-system-event logs to MongoDB. `LOG_STORAGE_PROVIDER=directus` is accepted but
-Directus `log_action` writes are disabled; the application logs a warning and
-skips those audit events. MongoDB continues to store legacy B2-upload metadata.
-Selectable codes come from the Directus `reconciliation` collection; column
-configuration is read from `reconciliation_config` by item ID.
-
 ## Scheduled reconciliation
 
-The application checks for source files every 10 minutes. The job starts by
-default; set `RECONCILIATION_CRON_ENABLED=false` to disable its timer without
-removing `CronJobService` from the module. The service also exposes `stop()` to
-stop the timer programmatically. Configure these environment variables to use
-the job:
+`CronJobService` is currently not registered, and its timer callback is
+disabled, so this flow does not run. If reactivated, it uses the source URL
+below and uploads generated workbooks to Directus. Configure:
 
 - `RECONCILIATION_SOURCE_URL`: HTTPS GET endpoint returning JSON with
   `partnerFileUrl` and `afcFileUrl`, both HTTPS URLs to `.xlsx` files.
 - `RECONCILIATION_CODE`: a Directus item ID returned as `code` by
   `GET /reconciliation/codes` (for example, `KIOSK_TTT`).
-- `RECONCILIATION_OUTPUT_DIR`: output directory; defaults to `output/`.
+- `DIRECTUS_RECONCILIATION_OUTPUT_FOLDER_ID`: Directus folder for generated
+  workbooks.
 
 When `RECONCILIATION_SOURCE_URL` is empty, the scheduled job skips that run.
-Downloaded files are limited to 20 MB each, and generated workbooks are saved
-with a timestamped filename in the output directory.
+Downloaded files are limited to 70 MB each. Generated workbooks are uploaded
+to the configured Directus output folder.

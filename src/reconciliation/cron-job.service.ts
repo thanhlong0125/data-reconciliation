@@ -4,9 +4,11 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AuditLogService } from '../db/audit-log.service';
+import { DirectusService } from '../db/directus.service';
 import { ReconciliationService } from './reconciliation.service';
 import { UploadedExcelFile } from '../public/uploaded-excel-file.type';
 
@@ -29,6 +31,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly reconciliationService: ReconciliationService,
     private readonly auditLogService: AuditLogService,
+    private readonly directusService: DirectusService,
   ) {}
 
   onModuleInit(): void {
@@ -69,6 +72,7 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.isRunning = true;
+    let tempDirectory: string | undefined;
     try {
       const code = process.env.RECONCILIATION_CODE?.trim() ?? '';
       if (!code) {
@@ -119,21 +123,21 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
         throw new Error('Không nhận được workbook kết quả đối soát.');
       }
 
-      const outputDirectory = resolve(
-        process.env.RECONCILIATION_OUTPUT_DIR?.trim() || 'output',
-      );
-      await mkdir(outputDirectory, { recursive: true });
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const safeCode = code.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_');
-      const outputPath = join(
-        outputDirectory,
-        `reconciliation-${safeCode}-${timestamp}.xlsx`,
-      );
+      const fileName = `reconciliation-${safeCode}-${timestamp}.xlsx`;
+      tempDirectory = await mkdtemp(join(tmpdir(), 'reconciliation-cron-'));
+      const outputPath = join(tempDirectory, fileName);
       await writeFile(outputPath, output);
-      this.logger.log(`Đã tạo file đối soát: ${outputPath}`);
+      const uploaded =
+        await this.directusService.uploadReconciliationOutputFileFromPath(
+          outputPath,
+          fileName,
+        );
+      this.logger.log(`Đã upload file đối soát lên Directus: ${uploaded.id}`);
       await this.auditLogService.recordSystemEvent('cron_success', {
         code,
-        outputPath,
+        outputFileId: uploaded.id,
       });
     } catch (error) {
       const message =
@@ -143,6 +147,17 @@ export class CronJobService implements OnModuleInit, OnModuleDestroy {
         message,
       });
     } finally {
+      if (tempDirectory) {
+        try {
+          await rm(tempDirectory, { recursive: true, force: true });
+        } catch (error) {
+          this.logger.error(
+            `Không xóa được thư mục tạm cron: ${
+              error instanceof Error ? error.message : 'Lỗi không xác định.'
+            }`,
+          );
+        }
+      }
       this.isRunning = false;
     }
   }

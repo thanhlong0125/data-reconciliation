@@ -1,5 +1,3 @@
-import type { Document, ObjectId } from 'mongodb';
-
 export interface CutKeyConfig {
   key: string;
   index: string;
@@ -36,12 +34,4 @@ export interface ReconciliationConfig {
   };
   ignoreFailedPartnerTransactions?: boolean;
   active?: boolean;
-}
-
-export interface ReconciliationConfigDocument
-  extends Document,
-    ReconciliationConfig {
-  _id?: ObjectId;
-  code: number;
-  active: boolean;
 }

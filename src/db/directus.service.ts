@@ -480,15 +480,6 @@ export class DirectusService implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
-    if (
-      this.config
-        .get<string>('LOG_STORAGE_PROVIDER')
-        ?.trim()
-        .toLowerCase() !== 'directus'
-    ) {
-      return;
-    }
-
     const baseUrl = this.config.get<string>('DIRECTUS_URL')?.trim();
     const token = this.config.get<string>('DIRECTUS_TOKEN')?.trim();
     if (!baseUrl || !token) {

@@ -14,9 +14,7 @@ import {
 } from '@nestjs/common';
 import { pipeline } from 'node:stream/promises';
 import type { Request, Response } from 'express';
-import { parsePagination } from '../common/pagination';
 import { DirectusService } from '../db/directus.service';
-import { MongoLogService } from '../db/mongo-log.service';
 import { ReconciliationService } from './reconciliation.service';
 import type {
   AsyncJobStatusResponse,
@@ -29,7 +27,6 @@ import type {
 export class ReconciliationController {
   constructor(
     private readonly reconciliationService: ReconciliationService,
-    private readonly mongoLogService: MongoLogService,
     private readonly directusService: DirectusService,
   ) {}
 
@@ -51,18 +48,6 @@ export class ReconciliationController {
     }
 
     return this.reconciliationService.getCodeConfig(id);
-  }
-
-  @Get('list-uploaded-files')
-  async listUploadedFiles(
-    @Req() request: Request,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    return this.mongoLogService.getUploadedFiles(
-      request.ip,
-      parsePagination(page, limit),
-    );
   }
 
   @Get('directus-folders')

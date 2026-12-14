@@ -11,8 +11,8 @@ import { AuditLogService } from './audit-log.service';
 
 @Catch()
 @Injectable()
-export class MongoHttpExceptionFilter implements ExceptionFilter {
-  private readonly logger = new Logger(MongoHttpExceptionFilter.name);
+export class ApiHttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(ApiHttpExceptionFilter.name);
 
   constructor(private readonly auditLogService: AuditLogService) {}
 

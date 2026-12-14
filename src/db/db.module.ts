@@ -1,21 +1,18 @@
 import { Module } from '@nestjs/common';
 import { AuditLogService } from './audit-log.service';
 import { DirectusService } from './directus.service';
-import { MongoHttpExceptionFilter } from './mongo-http-exception.filter';
-import { MongoLogService } from './mongo-log.service';
+import { ApiHttpExceptionFilter } from './api-http-exception.filter';
 
 @Module({
   providers: [
-    MongoLogService,
     DirectusService,
     AuditLogService,
-    MongoHttpExceptionFilter,
+    ApiHttpExceptionFilter,
   ],
   exports: [
-    MongoLogService,
     DirectusService,
     AuditLogService,
-    MongoHttpExceptionFilter,
+    ApiHttpExceptionFilter,
   ],
 })
 export class DbModule {}
